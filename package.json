@@ -1,5 +1,6 @@
 {
   "name": "clickdown",
+  "version": "1.1.0",
   "packageManager": "bun@1.4.5",
   "module": "src/index.tsx",
   "license": "MIT",

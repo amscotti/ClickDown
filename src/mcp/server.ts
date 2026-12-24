@@ -36,7 +36,7 @@ function rpcError(id: string | number | null, code: number, message: string) {
 const SUPPORTED_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
 const LATEST_VERSION = SUPPORTED_VERSIONS[0];
 
-const SERVER_INFO = { name: 'clickdown', version: '1.0.0' };
+const SERVER_INFO = { name: 'clickdown', version: '1.1.0' };
 
 const CAPABILITIES = {
   tools: { listChanged: false },
