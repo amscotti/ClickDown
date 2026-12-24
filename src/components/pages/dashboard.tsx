@@ -92,12 +92,12 @@ export function DashboardPage({ user, teams, teamsWithBoards, assignedTasks }: D
           </nav>
         </aside>
 
-        <main class="dashboard-main-content">
+        <div class="dashboard-main-content">
           {totalTeams === 0 ? (
             <div class="onboarding-welcome-card">
               <div class="welcome-header">
                 <span class="welcome-badge">Get Started</span>
-                <h2>Welcome to ClickDown!</h2>
+                <h1>Welcome to ClickDown!</h1>
                 <p>
                   Collaborate in teams, build Kanban boards, track work-in-progress, and complete
                   milestones. Create a new team or join an existing workspace to start managing your
@@ -178,7 +178,7 @@ export function DashboardPage({ user, teams, teamsWithBoards, assignedTasks }: D
             <>
               <header class="dashboard-summary-header">
                 <div class="welcome-headline">
-                  <h2>Dashboard Overview</h2>
+                  <h1>Dashboard Overview</h1>
                   <p safe>
                     Welcome back, {user.displayName}. Here is the status of your workspaces.
                   </p>
@@ -339,7 +339,7 @@ export function DashboardPage({ user, teams, teamsWithBoards, assignedTasks }: D
                                   <span class="context-label">Column:</span>{' '}
                                   <strong safe>{task.columnName}</strong>
                                   <span class="context-divider">•</span>
-                                  <span class="context-label">Board:</span>
+                                  <span class="context-label">Board:</span>{' '}
                                   <a
                                     href={`/teams/${task.teamSlug}/boards/${task.boardSlug}`}
                                     class="board-link"
@@ -369,9 +369,9 @@ export function DashboardPage({ user, teams, teamsWithBoards, assignedTasks }: D
                                     </svg>
                                     <span safe>
                                       {overdue
-                                        ? 'Overdue'
+                                        ? `Overdue · ${formatDate(task.dueDate)}`
                                         : soon
-                                          ? 'Due soon'
+                                          ? `Due soon · ${formatDate(task.dueDate)}`
                                           : formatDate(task.dueDate)}
                                     </span>
                                   </div>
@@ -446,7 +446,7 @@ export function DashboardPage({ user, teams, teamsWithBoards, assignedTasks }: D
               </div>
             </>
           )}
-        </main>
+        </div>
       </div>
 
       <div id="modal-container" />

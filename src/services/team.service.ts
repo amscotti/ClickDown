@@ -11,6 +11,7 @@ import { TeamRole } from '../models/team.model';
 import type { createTeamSchema, updateTeamSchema } from '../schemas/teams';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
 import { slugify } from '../utils/slug';
+import { attachmentService } from './attachment.service';
 
 export type CreateTeamInput = z.infer<typeof createTeamSchema> & { ownerId: string };
 export type UpdateTeamInput = z.infer<typeof updateTeamSchema>;
@@ -49,7 +50,7 @@ export class TeamService {
     }
 
     // Check if slug already exists
-    const existingSlug = db.prepare('SELECT id FROM teams WHERE slug = ?').get(slug);
+    const existingSlug = db.query('SELECT id FROM teams WHERE slug = ?').get(slug);
     if (existingSlug) {
       throw new ConflictError('Team URL already taken');
     }
@@ -60,10 +61,10 @@ export class TeamService {
     const now = new Date().toISOString();
 
     db.transaction(() => {
-      db.prepare(
+      db.query(
         'INSERT INTO teams (id, name, slug, description, owner_id, invite_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(teamId, name, slug, description, ownerId, inviteToken, now, now);
-      db.prepare(
+      db.query(
         'INSERT INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
       ).run(teamId, ownerId, TeamRole.Owner, now);
     })();
@@ -73,7 +74,7 @@ export class TeamService {
 
   // Get team by ID
   getById(teamId: string): Team {
-    const team = db.prepare('SELECT * FROM teams WHERE id = ?').get(teamId) as DbTeam | undefined;
+    const team = db.query('SELECT * FROM teams WHERE id = ?').get(teamId) as DbTeam | undefined;
 
     if (!team) {
       throw new NotFoundError('Team');
@@ -84,7 +85,7 @@ export class TeamService {
 
   // Get team by slug
   getBySlug(slug: string): Team {
-    const team = db.prepare('SELECT * FROM teams WHERE slug = ?').get(slug) as DbTeam | undefined;
+    const team = db.query('SELECT * FROM teams WHERE slug = ?').get(slug) as DbTeam | undefined;
 
     if (!team) {
       throw new NotFoundError('Team');
@@ -98,14 +99,14 @@ export class TeamService {
    * Returns the token for use in invite links.
    */
   getOrCreateInviteToken(teamId: string): string {
-    const row = db.prepare('SELECT invite_token FROM teams WHERE id = ?').get(teamId) as
+    const row = db.query('SELECT invite_token FROM teams WHERE id = ?').get(teamId) as
       | { invite_token: string | null }
       | undefined;
     if (!row) throw new NotFoundError('Team');
     if (row.invite_token) return row.invite_token;
 
     const token = nanoid(32);
-    db.prepare('UPDATE teams SET invite_token = ?, updated_at = ? WHERE id = ?').run(
+    db.query('UPDATE teams SET invite_token = ?, updated_at = ? WHERE id = ?').run(
       token,
       new Date().toISOString(),
       teamId
@@ -128,7 +129,7 @@ export class TeamService {
   /** Rotate invite token (invalidates previous invite links). Admin/owner only (caller enforces). */
   regenerateInviteToken(teamId: string): string {
     const token = nanoid(32);
-    db.prepare('UPDATE teams SET invite_token = ?, updated_at = ? WHERE id = ?').run(
+    db.query('UPDATE teams SET invite_token = ?, updated_at = ? WHERE id = ?').run(
       token,
       new Date().toISOString(),
       teamId
@@ -139,7 +140,7 @@ export class TeamService {
   // Get teams for a user
   getTeamsForUser(userId: string): TeamWithMemberCount[] {
     const teams = db
-      .prepare(
+      .query(
         `
         SELECT
           t.*,
@@ -186,39 +187,86 @@ export class TeamService {
   // Update team
   async updateTeam(teamId: string, input: UpdateTeamInput): Promise<Team> {
     const { name, description } = input;
+    const now = new Date().toISOString();
 
-    if (name !== undefined) {
-      // Check if new slug conflicts
-      const newSlug = slugify(name);
-      const existingSlug = db
-        .prepare('SELECT id FROM teams WHERE slug = ? AND id != ?')
-        .get(newSlug, teamId);
-      if (existingSlug) {
-        throw new ConflictError('Team URL already taken');
+    db.transaction(() => {
+      if (name !== undefined) {
+        const newSlug = slugify(name);
+        if (!newSlug) {
+          throw new ValidationError('Team name must include at least one letter or number');
+        }
+        const existingSlug = db
+          .query('SELECT id FROM teams WHERE slug = ? AND id != ?')
+          .get(newSlug, teamId);
+        if (existingSlug) {
+          throw new ConflictError('Team URL already taken');
+        }
+
+        db.query('UPDATE teams SET name = ?, slug = ?, updated_at = ? WHERE id = ?').run(
+          name,
+          newSlug,
+          now,
+          teamId
+        );
       }
 
-      db.prepare('UPDATE teams SET name = ?, slug = ?, updated_at = ? WHERE id = ?').run(
-        name,
-        newSlug,
-        new Date().toISOString(),
-        teamId
-      );
-    }
-
-    if (description !== undefined) {
-      db.prepare('UPDATE teams SET description = ?, updated_at = ? WHERE id = ?').run(
-        description,
-        new Date().toISOString(),
-        teamId
-      );
-    }
+      if (description !== undefined) {
+        db.query('UPDATE teams SET description = ?, updated_at = ? WHERE id = ?').run(
+          description,
+          now,
+          teamId
+        );
+      }
+    })();
 
     return this.getById(teamId);
   }
 
-  // Delete team
+  // Delete team (also removes attachment files on disk)
   deleteTeam(teamId: string): void {
-    db.prepare('DELETE FROM teams WHERE id = ?').run(teamId);
+    const storedRows = db
+      .query(
+        `SELECT a.stored_name FROM task_attachments a
+         JOIN tasks t ON t.id = a.task_id
+         JOIN columns c ON c.id = t.column_id
+         JOIN boards b ON b.id = c.board_id
+         WHERE b.team_id = ?`
+      )
+      .all(teamId) as Array<{ stored_name: string }>;
+    db.query('DELETE FROM teams WHERE id = ?').run(teamId);
+    attachmentService.unlinkStoredFiles(storedRows.map((r) => r.stored_name));
+  }
+
+  // Transfer team ownership atomically (current owner becomes admin).
+  transferOwnership(teamId: string, currentOwnerId: string, newOwnerId: string): void {
+    if (currentOwnerId === newOwnerId) {
+      throw new ValidationError('You are already the team owner');
+    }
+    const now = new Date().toISOString();
+    db.transaction(() => {
+      const team = this.getById(teamId);
+      if (team.ownerId !== currentOwnerId) {
+        throw new ValidationError('Only the current team owner can transfer ownership');
+      }
+      if (!this.isTeamMember(teamId, newOwnerId)) {
+        throw new ValidationError('New owner must be an existing team member');
+      }
+      db.query('UPDATE teams SET owner_id = ?, updated_at = ? WHERE id = ?').run(
+        newOwnerId,
+        now,
+        teamId
+      );
+      db.query('UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?').run(
+        TeamRole.Admin,
+        teamId,
+        currentOwnerId
+      );
+      db.query('UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?').run(
+        TeamRole.Owner,
+        teamId,
+        newOwnerId
+      );
+    })();
   }
 
   // Add member to team
@@ -226,7 +274,7 @@ export class TeamService {
     const now = new Date().toISOString();
 
     try {
-      db.prepare(
+      db.query(
         'INSERT INTO team_members (team_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
       ).run(teamId, userId, role, now);
     } catch (error) {
@@ -234,10 +282,19 @@ export class TeamService {
         throw error;
       }
       const existing = db
-        .prepare('SELECT * FROM team_members WHERE team_id = ? AND user_id = ?')
-        .get(teamId, userId) as TeamMember;
+        .query(
+          'SELECT team_id, user_id, role, joined_at FROM team_members WHERE team_id = ? AND user_id = ?'
+        )
+        .get(teamId, userId) as
+        | { team_id: string; user_id: string; role: string; joined_at: string }
+        | undefined;
       if (!existing) throw error;
-      return existing;
+      return {
+        teamId: existing.team_id,
+        userId: existing.user_id,
+        role: existing.role as TeamRole,
+        joinedAt: new Date(existing.joined_at),
+      };
     }
 
     return {
@@ -251,19 +308,19 @@ export class TeamService {
   // Remove member from team
   removeMember(teamId: string, userId: string): void {
     db.transaction(() => {
-      db.prepare(
+      db.query(
         `UPDATE tasks SET assignee_id = NULL, updated_at = ?
          WHERE assignee_id = ? AND column_id IN (
            SELECT c.id FROM columns c JOIN boards b ON b.id = c.board_id WHERE b.team_id = ?
          )`
       ).run(new Date().toISOString(), userId, teamId);
-      db.prepare('DELETE FROM team_members WHERE team_id = ? AND user_id = ?').run(teamId, userId);
+      db.query('DELETE FROM team_members WHERE team_id = ? AND user_id = ?').run(teamId, userId);
     })();
   }
 
   // Update member role
   updateMemberRole(teamId: string, userId: string, role: TeamRole): void {
-    db.prepare('UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?').run(
+    db.query('UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?').run(
       role,
       teamId,
       userId
@@ -273,7 +330,7 @@ export class TeamService {
   // Get members of a team
   getTeamMembers(teamId: string): TeamMemberWithUser[] {
     const members = db
-      .prepare(
+      .query(
         `
         SELECT
           tm.team_id,
@@ -317,7 +374,7 @@ export class TeamService {
   // Check if user is a member of team
   isTeamMember(teamId: string, userId: string): boolean {
     const member = db
-      .prepare('SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?')
+      .query('SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?')
       .get(teamId, userId);
     return !!member;
   }
@@ -325,7 +382,7 @@ export class TeamService {
   // Get user's role in team
   getMemberRole(teamId: string, userId: string): TeamRole | null {
     const member = db
-      .prepare('SELECT role FROM team_members WHERE team_id = ? AND user_id = ?')
+      .query('SELECT role FROM team_members WHERE team_id = ? AND user_id = ?')
       .get(teamId, userId) as { role: string } | undefined;
 
     return member ? (member.role as TeamRole) : null;
@@ -341,6 +398,12 @@ export class TeamService {
   isTeamAdmin(teamId: string, userId: string): boolean {
     const role = this.getMemberRole(teamId, userId);
     return role === TeamRole.Owner || role === TeamRole.Admin;
+  }
+
+  // Check if user can create/edit/move tasks (everyone except read-only viewers)
+  canEditTasks(teamId: string, userId: string): boolean {
+    const role = this.getMemberRole(teamId, userId);
+    return role === TeamRole.Owner || role === TeamRole.Admin || role === TeamRole.Member;
   }
 }
 

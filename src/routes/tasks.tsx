@@ -18,6 +18,7 @@ import { attachmentService } from '../services/attachment.service';
 import { boardService } from '../services/board.service';
 import { commentService } from '../services/comment.service';
 import { labelService } from '../services/label.service';
+import { linkService } from '../services/link.service';
 import { taskService } from '../services/task.service';
 import { teamService } from '../services/team.service';
 import { formatDateOnly, isDateOverdue, toDateOnly } from '../utils/date';
@@ -56,9 +57,11 @@ export async function handleTaskRoutes(
         const team = teamService.getBySlug(teamSlug);
         const board = boardService.getBySlug(team.id, boardSlug);
 
-        // Check if user is a member
-        if (!teamService.isTeamMember(team.id, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        // Check if user can edit tasks (not a read-only viewer)
+        if (!teamService.canEditTasks(team.id, user.id)) {
+          return new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          });
         }
 
         // Verify column belongs to this board
@@ -111,9 +114,11 @@ export async function handleTaskRoutes(
         const team = teamService.getBySlug(teamSlug);
         const board = boardService.getBySlug(team.id, boardSlug);
 
-        // Check if user is a member
-        if (!teamService.isTeamMember(team.id, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        // Check if user can edit tasks (not a read-only viewer)
+        if (!teamService.canEditTasks(team.id, user.id)) {
+          return new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          });
         }
 
         const data = await parseFormData(req);
@@ -205,10 +210,13 @@ export async function handleTaskRoutes(
         // Get team members for assignee dropdown
         const members = teamService.getTeamMembers(team.id);
 
+        const columns = boardService.getColumnsForBoard(board.id);
+
         const html = await (
           <TaskDetailModal
             task={{
               id: task.id,
+              columnId: task.columnId,
               title: task.title,
               description: task.description,
               priority: task.priority,
@@ -220,6 +228,7 @@ export async function handleTaskRoutes(
               creatorName: task.creatorName ?? '',
               createdAt: task.createdAt,
             }}
+            columns={columns}
             members={members}
             teamSlug={team.slug}
             boardSlug={board.slug}
@@ -232,8 +241,11 @@ export async function handleTaskRoutes(
             labels={labelService.listForTask(taskId)}
             teamLabels={labelService.listForTeam(team.id)}
             attachments={attachmentService.listForTask(taskId)}
+            links={linkService.listForTask(taskId)}
             currentUserId={user.id}
             canModerate={teamService.isTeamAdmin(team.id, user.id)}
+            canEdit={teamService.canEditTasks(team.id, user.id)}
+            canDeleteTask={teamService.isTeamAdmin(team.id, user.id) || task.createdBy === user.id}
           />
         );
         return new Response(html, {
@@ -266,8 +278,10 @@ export async function handleTaskRoutes(
         // Verify user has access to this board
         const column = boardService.getColumnById(task.columnId);
         const board = boardService.getById(column.boardId);
-        if (!teamService.isTeamMember(board.teamId, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        if (!teamService.canEditTasks(board.teamId, user.id)) {
+          return new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          });
         }
 
         const data = await parseFormData(req);
@@ -288,10 +302,21 @@ export async function handleTaskRoutes(
 
         // Move task
         await taskService.moveTask(taskId, { columnId, position });
-        activityService.record(taskId, 'moved', user.id, columnId);
+        activityService.record(taskId, `moved to "${targetColumn.name}"`, user.id);
 
         const team = teamService.getById(board.teamId);
         realtime.broadcastRefresh(board.id, user.id);
+
+        // If triggered inline from the TaskDetailModal column dropdown, return a
+        // toast + trigger board refresh without closing the dialog.
+        if (req.headers.get('HX-Target') === 'taskColumnSelect' || data.inline === 'true') {
+          return new Response(null, {
+            status: 204,
+            headers: {
+              'HX-Trigger': taskUpdatedWithToast('success', `Moved to ${targetColumn.name}`),
+            },
+          });
+        }
 
         return flashRedirect(
           `/teams/${team.slug}/boards/${board.slug}`,
@@ -326,8 +351,10 @@ export async function handleTaskRoutes(
         // Verify user has access
         const column = boardService.getColumnById(task.columnId);
         const board = boardService.getById(column.boardId);
-        if (!teamService.isTeamMember(board.teamId, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        if (!teamService.canEditTasks(board.teamId, user.id)) {
+          return new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          });
         }
 
         const data = await parseFormData(req);
@@ -367,8 +394,10 @@ export async function handleTaskRoutes(
         // Verify user has access
         const column = boardService.getColumnById(task.columnId);
         const board = boardService.getById(column.boardId);
-        if (!teamService.isTeamMember(board.teamId, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        if (!teamService.canEditTasks(board.teamId, user.id)) {
+          return new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          });
         }
 
         const data = await parseFormData(req);
@@ -410,8 +439,10 @@ export async function handleTaskRoutes(
         // Verify user has access
         const column = boardService.getColumnById(task.columnId);
         const board = boardService.getById(column.boardId);
-        if (!teamService.isTeamMember(board.teamId, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        if (!teamService.canEditTasks(board.teamId, user.id)) {
+          return new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          });
         }
 
         const data = await parseFormData(req);
@@ -456,8 +487,10 @@ export async function handleTaskRoutes(
         // Verify user has access
         const column = boardService.getColumnById(task.columnId);
         const board = boardService.getById(column.boardId);
-        if (!teamService.isTeamMember(board.teamId, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        if (!teamService.canEditTasks(board.teamId, user.id)) {
+          return new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          });
         }
 
         const data = await parseFormData(req);
@@ -535,8 +568,10 @@ export async function handleTaskRoutes(
         // Verify user has access
         const column = boardService.getColumnById(task.columnId);
         const board = boardService.getById(column.boardId);
-        if (!teamService.isTeamMember(board.teamId, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        if (!teamService.canEditTasks(board.teamId, user.id)) {
+          return new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          });
         }
 
         const data = await parseFormData(req);
@@ -547,27 +582,46 @@ export async function handleTaskRoutes(
           dueDate: input.dueDate,
         });
         const dueUpdated = taskService.getByIdWithDetails(taskId);
+        activityService.record(
+          taskId,
+          dueUpdated.dueDate ? 'updated the due date' : 'cleared the due date',
+          user.id,
+          dueUpdated.dueDate ? toDateOnly(dueUpdated.dueDate) : undefined
+        );
 
         realtime.broadcastRefresh(board.id, user.id);
 
         const overdue = isDateOverdue(dueUpdated.dueDate);
         const dueDateHtml = await (
-          <div id="taskDueDateDisplay" class={`due-date-display ${overdue ? 'overdue' : ''}`}>
-            {dueUpdated.dueDate ? (
-              <>
-                {overdue ? <span class="overdue-badge">Overdue:</span> : null}
-                <time safe datetime={toDateOnly(dueUpdated.dueDate)}>
-                  {formatDateOnly(dueUpdated.dueDate, {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                  })}
-                </time>
-              </>
-            ) : (
-              <span class="no-date">No due date</span>
-            )}
-          </div>
+          <>
+            <div id="taskDueDateDisplay" class={`due-date-display ${overdue ? 'overdue' : ''}`}>
+              {dueUpdated.dueDate ? (
+                <>
+                  {overdue ? <span class="overdue-badge">Overdue:</span> : null}
+                  <time safe datetime={toDateOnly(dueUpdated.dueDate)}>
+                    {formatDateOnly(dueUpdated.dueDate, {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    })}
+                  </time>
+                </>
+              ) : (
+                <span class="no-date">No due date</span>
+              )}
+            </div>
+            <button
+              id="taskDueDateClearBtn"
+              type="button"
+              class="link-btn"
+              data-action="clear-due-date"
+              aria-label="Clear due date"
+              hidden={!dueUpdated.dueDate}
+              hx-swap-oob="outerHTML"
+            >
+              Clear
+            </button>
+          </>
         );
 
         return new Response(dueDateHtml, {
@@ -593,18 +647,31 @@ export async function handleTaskRoutes(
     const taskId = url.pathname.split('/')[2] ?? '';
     try {
       const task = taskService.getByIdWithDetails(taskId);
-      if (!task.columnTeamId || !teamService.isTeamMember(task.columnTeamId, user.id)) {
-        return new Response('Access Denied', { status: 403 });
+      if (!task.columnTeamId || !teamService.canEditTasks(task.columnTeamId, user.id)) {
+        return new Response('Access Denied: view-only members cannot edit tasks', { status: 403 });
       }
+      const suffix = ' (copy)';
+      const copyTitle = `${task.title.slice(0, 200 - suffix.length)}${suffix}`;
       const createdTask = await taskService.createTask({
         columnId: task.columnId,
-        title: `${task.title} (copy)`,
+        title: copyTitle,
         description: task.description ?? undefined,
         priority: task.priority,
         assigneeId: task.assigneeId ?? undefined,
         dueDate: task.dueDate ?? undefined,
         createdBy: user.id,
       });
+      // Copy labels and checklist items to the duplicated task.
+      for (const lbl of labelService.listForTask(taskId)) {
+        try {
+          labelService.addToTask(createdTask.id, lbl.id);
+        } catch {
+          // Ignore if label was concurrently removed.
+        }
+      }
+      for (const item of taskService.getChecklist(taskId)) {
+        taskService.addChecklistItem(createdTask.id, item.text);
+      }
       activityService.record(taskId, 'duplicated', user.id);
       activityService.record(createdTask.id, 'created', user.id);
 
@@ -635,8 +702,10 @@ export async function handleTaskRoutes(
     const boardId = url.pathname.split('/')[2] ?? '';
     try {
       const board = boardService.getById(boardId);
-      if (!teamService.isTeamMember(board.teamId, user.id)) {
-        return new Response('Access Denied', { status: 403 });
+      if (!teamService.isTeamAdmin(board.teamId, user.id)) {
+        return new Response('Access Denied: only team admins can bulk-delete tasks', {
+          status: 403,
+        });
       }
       const data = await parseFormData(req);
       const input = validateBody(data, bulkDeleteSchema);
@@ -671,8 +740,8 @@ export async function handleTaskRoutes(
     const unarchive = url.pathname.endsWith('/unarchive');
     try {
       const task = taskService.getByIdWithDetails(taskId);
-      if (!task.columnTeamId || !teamService.isTeamMember(task.columnTeamId, user.id)) {
-        return new Response('Access Denied', { status: 403 });
+      if (!task.columnTeamId || !teamService.canEditTasks(task.columnTeamId, user.id)) {
+        return new Response('Access Denied: view-only members cannot edit tasks', { status: 403 });
       }
       if (unarchive) taskService.unarchiveTask(taskId);
       else taskService.archiveTask(taskId);
@@ -724,9 +793,15 @@ export async function handleTaskRoutes(
           return new Response('Task not found', { status: 404 });
         }
 
-        // Check if user is a member
-        if (!teamService.isTeamMember(team.id, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        // Check edit access: viewers cannot delete; members can only delete tasks they created.
+        if (
+          !teamService.canEditTasks(team.id, user.id) ||
+          (!teamService.isTeamAdmin(team.id, user.id) && task.createdBy !== user.id)
+        ) {
+          return new Response(
+            'Access Denied: only the task creator or a team admin can delete this task',
+            { status: 403 }
+          );
         }
 
         // Delete task

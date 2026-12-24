@@ -5,6 +5,7 @@ import type { Board, BoardWithColumns, BoardWithStats, Column } from '../models/
 import type { createBoardSchema, createColumnSchema, updateBoardSchema } from '../schemas/boards';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
 import { slugify } from '../utils/slug';
+import { attachmentService } from './attachment.service';
 
 export type CreateBoardInput = z.infer<typeof createBoardSchema> & { teamId: string };
 export type UpdateBoardInput = z.infer<typeof updateBoardSchema>;
@@ -44,7 +45,7 @@ export class BoardService {
 
     // Check if slug already exists for this team
     const existingSlug = db
-      .prepare('SELECT id FROM boards WHERE team_id = ? AND slug = ?')
+      .query('SELECT id FROM boards WHERE team_id = ? AND slug = ?')
       .get(teamId, slug);
     if (existingSlug) {
       throw new ConflictError('Board URL already taken for this team');
@@ -61,12 +62,12 @@ export class BoardService {
       { name: 'Done', position: 3, color: '#d1fae5' },
     ];
 
-    const stmt = db.prepare(
+    const stmt = db.query(
       'INSERT INTO columns (id, board_id, name, position, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     );
 
     db.transaction(() => {
-      db.prepare(
+      db.query(
         'INSERT INTO boards (id, team_id, name, slug, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(boardId, teamId, name, slug, description, now, now);
       for (const col of defaultColumns) {
@@ -80,7 +81,7 @@ export class BoardService {
   // Get board by ID
   getById(boardId: string): Board {
     const board = db
-      .prepare(
+      .query(
         `
         SELECT id, team_id as teamId, name, slug, description,
                created_at as createdAt, updated_at as updatedAt
@@ -99,7 +100,7 @@ export class BoardService {
   // Get board by slug within a team
   getBySlug(teamId: string, slug: string): Board {
     const board = db
-      .prepare(
+      .query(
         `
         SELECT id, team_id as teamId, name, slug, description,
                created_at as createdAt, updated_at as updatedAt
@@ -118,7 +119,7 @@ export class BoardService {
   // Get all boards for a team
   getBoardsForTeam(teamId: string): BoardWithStats[] {
     const boards = db
-      .prepare(
+      .query(
         `
         SELECT
           b.*,
@@ -126,7 +127,7 @@ export class BoardService {
           COUNT(DISTINCT t.id) as task_count
         FROM boards b
         LEFT JOIN columns c ON c.board_id = b.id
-        LEFT JOIN tasks t ON t.column_id = c.id
+        LEFT JOIN tasks t ON t.column_id = c.id AND t.archived = 0
         WHERE b.team_id = ?
         GROUP BY b.id
         ORDER BY b.name
@@ -177,7 +178,7 @@ export class BoardService {
   // Boards with column counts for the team detail page.
   getBoardsWithColumnCount(teamId: string): BoardWithColumnCount[] {
     return db
-      .prepare(
+      .query(
         `
         SELECT
           b.slug,
@@ -237,20 +238,12 @@ export class BoardService {
   // Get board with columns
   getBoardWithColumns(boardId: string): BoardWithColumns {
     const board = this.getById(boardId);
-
-    const columns = db
-      .prepare('SELECT * FROM columns WHERE board_id = ? ORDER BY position')
-      .all(boardId) as Column[];
+    const columns = this.getColumnsForBoard(boardId);
 
     return {
       ...board,
       columns: columns.map((c) => ({
-        id: c.id,
-        boardId: c.boardId,
-        name: c.name,
-        position: c.position,
-        wipLimit: c.wipLimit,
-        color: c.color,
+        ...c,
         createdAt: new Date(c.createdAt),
         updatedAt: new Date(c.updatedAt),
       })),
@@ -260,41 +253,55 @@ export class BoardService {
   // Update board
   async updateBoard(boardId: string, input: UpdateBoardInput): Promise<Board> {
     const { name, description } = input;
+    const now = new Date().toISOString();
 
-    if (name !== undefined) {
-      const board = this.getById(boardId);
-      const newSlug = slugify(name);
+    db.transaction(() => {
+      if (name !== undefined) {
+        const board = this.getById(boardId);
+        const newSlug = slugify(name);
+        if (!newSlug) {
+          throw new ValidationError('Board name must include at least one letter or number');
+        }
 
-      // Check if new slug conflicts
-      const existingSlug = db
-        .prepare('SELECT id FROM boards WHERE team_id = ? AND slug = ? AND id != ?')
-        .get(board.teamId, newSlug, boardId);
-      if (existingSlug) {
-        throw new ConflictError('Board URL already taken for this team');
+        const existingSlug = db
+          .query('SELECT id FROM boards WHERE team_id = ? AND slug = ? AND id != ?')
+          .get(board.teamId, newSlug, boardId);
+        if (existingSlug) {
+          throw new ConflictError('Board URL already taken for this team');
+        }
+
+        db.query('UPDATE boards SET name = ?, slug = ?, updated_at = ? WHERE id = ?').run(
+          name,
+          newSlug,
+          now,
+          boardId
+        );
       }
 
-      db.prepare('UPDATE boards SET name = ?, slug = ?, updated_at = ? WHERE id = ?').run(
-        name,
-        newSlug,
-        new Date().toISOString(),
-        boardId
-      );
-    }
-
-    if (description !== undefined) {
-      db.prepare('UPDATE boards SET description = ?, updated_at = ? WHERE id = ?').run(
-        description,
-        new Date().toISOString(),
-        boardId
-      );
-    }
+      if (description !== undefined) {
+        db.query('UPDATE boards SET description = ?, updated_at = ? WHERE id = ?').run(
+          description,
+          now,
+          boardId
+        );
+      }
+    })();
 
     return this.getById(boardId);
   }
 
-  // Delete board
+  // Delete board (also removes attachment files on disk)
   deleteBoard(boardId: string): void {
-    db.prepare('DELETE FROM boards WHERE id = ?').run(boardId);
+    const storedRows = db
+      .query(
+        `SELECT a.stored_name FROM task_attachments a
+         JOIN tasks t ON t.id = a.task_id
+         JOIN columns c ON c.id = t.column_id
+         WHERE c.board_id = ?`
+      )
+      .all(boardId) as Array<{ stored_name: string }>;
+    db.query('DELETE FROM boards WHERE id = ?').run(boardId);
+    attachmentService.unlinkStoredFiles(storedRows.map((r) => r.stored_name));
   }
 
   // Column operations (position assignment is transactional)
@@ -308,13 +315,13 @@ export class BoardService {
         input.position ??
         (
           db
-            .prepare(
+            .query(
               'SELECT COALESCE(MAX(position), -1) + 1 as next_pos FROM columns WHERE board_id = ?'
             )
             .get(boardId) as { next_pos: number }
         ).next_pos;
 
-      db.prepare(
+      db.query(
         'INSERT INTO columns (id, board_id, name, position, wip_limit, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(columnId, boardId, name, position, wipLimit ?? null, color ?? null, now, now);
     })();
@@ -324,7 +331,7 @@ export class BoardService {
 
   getColumnById(columnId: string): Column {
     const column = db
-      .prepare(
+      .query(
         `
         SELECT id, board_id as boardId, name, position, wip_limit as wipLimit,
                color, created_at as createdAt, updated_at as updatedAt
@@ -342,7 +349,7 @@ export class BoardService {
 
   getColumnsForBoard(boardId: string): Column[] {
     const columns = db
-      .prepare(
+      .query(
         `
         SELECT id, board_id as boardId, name, position, wip_limit as wipLimit,
                color, created_at as createdAt, updated_at as updatedAt
@@ -392,46 +399,55 @@ export class BoardService {
 
   deleteColumn(columnId: string): void {
     const column = this.getColumnById(columnId);
+    const storedRows = db
+      .query(
+        `SELECT a.stored_name FROM task_attachments a
+         JOIN tasks t ON t.id = a.task_id
+         WHERE t.column_id = ?`
+      )
+      .all(columnId) as Array<{ stored_name: string }>;
     db.transaction(() => {
-      db.prepare('DELETE FROM columns WHERE id = ?').run(columnId);
+      db.query('DELETE FROM columns WHERE id = ?').run(columnId);
       // Renumber remaining columns in the same board to close gaps
       const remaining = db
-        .prepare('SELECT id FROM columns WHERE board_id = ? ORDER BY position')
+        .query('SELECT id FROM columns WHERE board_id = ? ORDER BY position')
         .all(column.boardId) as { id: string }[];
       const now = new Date().toISOString();
-      const updatePos = db.prepare('UPDATE columns SET position = ?, updated_at = ? WHERE id = ?');
+      const updatePos = db.query('UPDATE columns SET position = ?, updated_at = ? WHERE id = ?');
       remaining.forEach((col, i) => {
         if (col) updatePos.run(i, now, col.id);
       });
     })();
+    attachmentService.unlinkStoredFiles(storedRows.map((r) => r.stored_name));
   }
 
-  // Reorder columns (transactional — all positions update atomically)
+  // Reorder columns (transactional — validation + updates run atomically)
   async reorderColumns(boardId: string, columnIds: string[]): Promise<void> {
-    const existing = db
-      .prepare('SELECT id FROM columns WHERE board_id = ? ORDER BY position')
-      .all(boardId) as Array<{ id: string }>;
-    const existingIds = existing.map((column) => column.id);
-    if (
-      columnIds.length !== existingIds.length ||
-      new Set(columnIds).size !== columnIds.length ||
-      existingIds.some((id) => !columnIds.includes(id))
-    ) {
-      throw new ValidationError('Column order must include every column exactly once');
-    }
-    const stmt = db.prepare(
-      'UPDATE columns SET position = ?, updated_at = ? WHERE id = ? AND board_id = ?'
-    );
-    const now = new Date().toISOString();
+    const tx = db.transaction(() => {
+      const existing = db
+        .query('SELECT id FROM columns WHERE board_id = ? ORDER BY position')
+        .all(boardId) as Array<{ id: string }>;
+      const existingIds = existing.map((column) => column.id);
+      if (
+        columnIds.length !== existingIds.length ||
+        new Set(columnIds).size !== columnIds.length ||
+        existingIds.some((id) => !columnIds.includes(id))
+      ) {
+        throw new ValidationError('Column order must include every column exactly once');
+      }
+      const stmt = db.query(
+        'UPDATE columns SET position = ?, updated_at = ? WHERE id = ? AND board_id = ?'
+      );
+      const now = new Date().toISOString();
 
-    db.transaction(() => {
       for (let i = 0; i < columnIds.length; i++) {
         const colId = columnIds[i];
         if (colId) {
           stmt.run(i, now, colId, boardId);
         }
       }
-    })();
+    });
+    tx.immediate();
   }
 }
 

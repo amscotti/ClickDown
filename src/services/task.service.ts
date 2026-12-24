@@ -9,6 +9,7 @@ import type {
 } from '../models/task.model';
 import { TASK_PRIORITIES, TaskPriority } from '../models/task.model';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
+import { attachmentService } from './attachment.service';
 
 interface DbTask {
   id: string;
@@ -89,6 +90,7 @@ function mapTaskDetailsRow(t: TaskDetailsRow): TaskWithDetails {
     createdBy: t.created_by,
     createdAt: new Date(t.created_at),
     updatedAt: new Date(t.updated_at),
+    archived: !!t.archived,
     columnBoardId: t.column_board_id,
     columnTeamId: t.column_team_id,
     assigneeName: t.assignee_name,
@@ -101,7 +103,7 @@ function mapTaskDetailsRow(t: TaskDetailsRow): TaskWithDetails {
 export class TaskService {
   // Get task by ID with basic info
   getById(taskId: string): Task {
-    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as DbTask | undefined;
+    const task = db.query('SELECT * FROM tasks WHERE id = ?').get(taskId) as DbTask | undefined;
 
     if (!task) {
       throw new NotFoundError('Task');
@@ -126,7 +128,7 @@ export class TaskService {
   // Get task with details (joined data)
   getByIdWithDetails(taskId: string): TaskWithDetails {
     const task = db
-      .prepare(`SELECT ${TASK_DETAILS_COLUMNS} ${TASK_DETAILS_JOINS} WHERE t.id = ?`)
+      .query(`SELECT ${TASK_DETAILS_COLUMNS} ${TASK_DETAILS_JOINS} WHERE t.id = ?`)
       .get(taskId) as TaskDetailsRow | undefined;
 
     if (!task) {
@@ -142,7 +144,7 @@ export class TaskService {
   getTasksForColumn(columnId: string, includeArchived = false): TaskWithDetails[] {
     const archiveFilter = includeArchived ? '' : 'AND t.archived = 0';
     const tasks = db
-      .prepare(
+      .query(
         `SELECT ${TASK_DETAILS_COLUMNS} ${TASK_DETAILS_JOINS}
         WHERE t.column_id = ?
         ${archiveFilter}
@@ -157,7 +159,7 @@ export class TaskService {
   // Get all tasks for a board (across all columns)
   getTasksForBoard(boardId: string): TaskWithDetails[] {
     const tasks = db
-      .prepare(
+      .query(
         `SELECT ${TASK_DETAILS_COLUMNS} ${TASK_DETAILS_JOINS}
         WHERE c.board_id = ?
         ORDER BY c.position, t.position
@@ -173,6 +175,15 @@ export class TaskService {
     const { columnId, title, description, position, priority, assigneeId, dueDate, createdBy } =
       input;
 
+    const resolvedPriority = priority ?? TaskPriority.Medium;
+    if (!TASK_PRIORITIES.includes(resolvedPriority)) {
+      throw new ValidationError('Invalid priority value');
+    }
+    const parsedDueDate = dueDate ? new Date(dueDate) : null;
+    if (parsedDueDate && Number.isNaN(parsedDueDate.getTime())) {
+      throw new ValidationError('Invalid due date');
+    }
+
     const taskId = nanoid();
     const now = new Date().toISOString();
 
@@ -181,13 +192,13 @@ export class TaskService {
         position ??
         (
           db
-            .prepare(
+            .query(
               'SELECT COALESCE(MAX(position), -1) + 1 as next_pos FROM tasks WHERE column_id = ?'
             )
             .get(columnId) as { next_pos: number }
         ).next_pos;
 
-      db.prepare(
+      db.query(
         'INSERT INTO tasks (id, column_id, title, description, position, priority, assignee_id, due_date, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         taskId,
@@ -195,9 +206,9 @@ export class TaskService {
         title,
         description ?? null,
         finalPosition,
-        priority ?? TaskPriority.Medium,
+        resolvedPriority,
         assigneeId ?? null,
-        dueDate ? new Date(dueDate).toISOString() : null,
+        parsedDueDate ? parsedDueDate.toISOString() : null,
         createdBy,
         now,
         now
@@ -241,8 +252,16 @@ export class TaskService {
       values.push(input.assigneeId ?? null);
     }
     if (input.dueDate !== undefined) {
+      let dueIso: string | null = null;
+      if (input.dueDate) {
+        const parsed = new Date(input.dueDate);
+        if (Number.isNaN(parsed.getTime())) {
+          throw new ValidationError('Invalid due date');
+        }
+        dueIso = parsed.toISOString();
+      }
       updates.push('due_date = ?');
-      values.push(input.dueDate ? new Date(input.dueDate).toISOString() : null);
+      values.push(dueIso);
     }
 
     if (updates.length > 0) {
@@ -263,7 +282,7 @@ export class TaskService {
     const now = new Date().toISOString();
 
     db.transaction(() => {
-      db.prepare('UPDATE tasks SET column_id = ?, position = ?, updated_at = ? WHERE id = ?').run(
+      db.query('UPDATE tasks SET column_id = ?, position = ?, updated_at = ? WHERE id = ?').run(
         columnId,
         position,
         now,
@@ -274,33 +293,44 @@ export class TaskService {
     return this.getById(taskId);
   }
 
-  // Delete a task
+  // Delete a task (also cleans up attachment files on disk)
   deleteTask(taskId: string): void {
-    db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
+    const storedNames = attachmentService.getStoredNamesForTasks([taskId]);
+    db.query('DELETE FROM tasks WHERE id = ?').run(taskId);
+    attachmentService.unlinkStoredFiles(storedNames);
   }
 
   // Bulk-delete tasks that belong to a specific board (single query, scoped).
   bulkDelete(boardId: string, taskIds: string[]): number {
     if (taskIds.length === 0) return 0;
     const placeholders = taskIds.map(() => '?').join(',');
+    const storedRows = db
+      .prepare(
+        `SELECT a.stored_name FROM task_attachments a
+         JOIN tasks t ON t.id = a.task_id
+         WHERE t.id IN (${placeholders})
+         AND t.column_id IN (SELECT id FROM columns WHERE board_id = ?)`
+      )
+      .all(...taskIds, boardId) as Array<{ stored_name: string }>;
     const result = db
       .prepare(
         `DELETE FROM tasks WHERE id IN (${placeholders})
          AND column_id IN (SELECT id FROM columns WHERE board_id = ?)`
       )
       .run(...taskIds, boardId);
+    attachmentService.unlinkStoredFiles(storedRows.map((r) => r.stored_name));
     return result.changes;
   }
 
   // Archive / unarchive (soft-hide) a task
   archiveTask(taskId: string): void {
-    db.prepare('UPDATE tasks SET archived = 1, updated_at = ? WHERE id = ?').run(
+    db.query('UPDATE tasks SET archived = 1, updated_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       taskId
     );
   }
   unarchiveTask(taskId: string): void {
-    db.prepare('UPDATE tasks SET archived = 0, updated_at = ? WHERE id = ?').run(
+    db.query('UPDATE tasks SET archived = 0, updated_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       taskId
     );
@@ -308,29 +338,47 @@ export class TaskService {
 
   /** Permanently delete a single archived task (scoped to board). */
   purgeArchivedTask(boardId: string, taskId: string): number {
+    const storedRows = db
+      .query(
+        `SELECT a.stored_name FROM task_attachments a
+         JOIN tasks t ON t.id = a.task_id
+         WHERE t.id = ? AND t.archived = 1
+         AND t.column_id IN (SELECT id FROM columns WHERE board_id = ?)`
+      )
+      .all(taskId, boardId) as Array<{ stored_name: string }>;
     const result = db
-      .prepare(
+      .query(
         `DELETE FROM tasks WHERE id = ? AND archived = 1
          AND column_id IN (SELECT id FROM columns WHERE board_id = ?)`
       )
       .run(taskId, boardId);
+    attachmentService.unlinkStoredFiles(storedRows.map((r) => r.stored_name));
     return result.changes;
   }
 
   /** Permanently delete all archived tasks on a board. */
   purgeAllArchived(boardId: string): number {
+    const storedRows = db
+      .query(
+        `SELECT a.stored_name FROM task_attachments a
+         JOIN tasks t ON t.id = a.task_id
+         WHERE t.archived = 1
+         AND t.column_id IN (SELECT id FROM columns WHERE board_id = ?)`
+      )
+      .all(boardId) as Array<{ stored_name: string }>;
     const result = db
-      .prepare(
+      .query(
         `DELETE FROM tasks WHERE archived = 1
          AND column_id IN (SELECT id FROM columns WHERE board_id = ?)`
       )
       .run(boardId);
+    attachmentService.unlinkStoredFiles(storedRows.map((r) => r.stored_name));
     return result.changes;
   }
 
   countArchivedOnBoard(boardId: string): number {
     const row = db
-      .prepare(
+      .query(
         `SELECT COUNT(*) as c FROM tasks t
          JOIN columns c ON c.id = t.column_id
          WHERE c.board_id = ? AND t.archived = 1`
@@ -343,44 +391,44 @@ export class TaskService {
   // Only updates tasks that already belong to the target column OR the same board,
   // so foreign task IDs cannot be smuggled into another team's board.
   async reorderTasks(columnId: string, taskIds: string[]): Promise<void> {
-    const column = db.prepare('SELECT board_id FROM columns WHERE id = ?').get(columnId) as
-      | { board_id: string }
-      | undefined;
-    if (!column) {
-      throw new NotFoundError('Column');
-    }
-
-    const boardId = column.board_id;
     if (taskIds.length === 0 || new Set(taskIds).size !== taskIds.length) {
       throw new ValidationError('Task order contains missing or duplicate IDs');
     }
 
-    const taskRows = db
-      .prepare(
-        `SELECT t.id, t.column_id FROM tasks t
-       JOIN columns c ON c.id = t.column_id
-       WHERE c.board_id = ? AND t.archived = 0`
-      )
-      .all(boardId) as Array<{ id: string; column_id: string }>;
-    const byId = new Map(taskRows.map((task) => [task.id, task]));
-    const currentTargetIds = taskRows
-      .filter((task) => task.column_id === columnId)
-      .map((task) => task.id);
-    if (currentTargetIds.some((id) => !taskIds.includes(id))) {
-      throw new ConflictError('Task order is incomplete; refresh the board and try again');
-    }
-    const incoming = taskIds.filter((id) => byId.get(id)?.column_id !== columnId);
-    if (incoming.length > 1 || taskIds.some((id) => !byId.has(id))) {
-      throw new ValidationError('Invalid task order for this board');
-    }
+    const tx = db.transaction(() => {
+      const column = db.query('SELECT board_id FROM columns WHERE id = ?').get(columnId) as
+        | { board_id: string }
+        | undefined;
+      if (!column) {
+        throw new NotFoundError('Column');
+      }
 
-    const sourceColumnId = incoming[0] ? byId.get(incoming[0])?.column_id : undefined;
-    const stmt = db.prepare(
-      'UPDATE tasks SET column_id = ?, position = ?, updated_at = ? WHERE id = ?'
-    );
-    const now = new Date().toISOString();
+      const boardId = column.board_id;
+      const taskRows = db
+        .query(
+          `SELECT t.id, t.column_id FROM tasks t
+         JOIN columns c ON c.id = t.column_id
+         WHERE c.board_id = ? AND t.archived = 0`
+        )
+        .all(boardId) as Array<{ id: string; column_id: string }>;
+      const byId = new Map(taskRows.map((task) => [task.id, task]));
+      const currentTargetIds = taskRows
+        .filter((task) => task.column_id === columnId)
+        .map((task) => task.id);
+      if (currentTargetIds.some((id) => !taskIds.includes(id))) {
+        throw new ConflictError('Task order is incomplete; refresh the board and try again');
+      }
+      const incoming = taskIds.filter((id) => byId.get(id)?.column_id !== columnId);
+      if (incoming.length > 1 || taskIds.some((id) => !byId.has(id))) {
+        throw new ValidationError('Invalid task order for this board');
+      }
 
-    db.transaction(() => {
+      const sourceColumnId = incoming[0] ? byId.get(incoming[0])?.column_id : undefined;
+      const stmt = db.query(
+        'UPDATE tasks SET column_id = ?, position = ?, updated_at = ? WHERE id = ?'
+      );
+      const now = new Date().toISOString();
+
       for (let i = 0; i < taskIds.length; i++) {
         const tid = taskIds[i];
         if (!tid) continue;
@@ -388,25 +436,26 @@ export class TaskService {
       }
       if (sourceColumnId && sourceColumnId !== columnId) {
         const remaining = db
-          .prepare(
+          .query(
             'SELECT id FROM tasks WHERE column_id = ? AND archived = 0 ORDER BY position, created_at'
           )
           .all(sourceColumnId) as Array<{ id: string }>;
-        const sourceStmt = db.prepare(
+        const sourceStmt = db.query(
           'UPDATE tasks SET position = ?, updated_at = ? WHERE id = ? AND column_id = ?'
         );
         remaining.forEach((task, index) => {
           sourceStmt.run(index, now, task.id, sourceColumnId);
         });
       }
-    })();
+    });
+    tx.immediate();
   }
 
   // Assign task to user
   async assignTask(taskId: string, assigneeId: string | null): Promise<Task> {
     const now = new Date().toISOString();
 
-    db.prepare('UPDATE tasks SET assignee_id = ?, updated_at = ? WHERE id = ?').run(
+    db.query('UPDATE tasks SET assignee_id = ?, updated_at = ? WHERE id = ?').run(
       assigneeId,
       now,
       taskId
@@ -418,7 +467,7 @@ export class TaskService {
   // Get tasks assigned to a user
   getTasksAssignedToUser(userId: string): TaskWithDetails[] {
     const tasks = db
-      .prepare(
+      .query(
         `SELECT ${TASK_DETAILS_COLUMNS},
           c.name as column_name,
           b.name as board_name,
@@ -449,7 +498,7 @@ export class TaskService {
     taskId: string
   ): Array<{ id: string; text: string; completed: boolean; position: number }> {
     const rows = db
-      .prepare(
+      .query(
         'SELECT id, text, completed, position FROM task_checklist WHERE task_id = ? ORDER BY position, created_at'
       )
       .all(taskId) as Array<{ id: string; text: string; completed: number; position: number }>;
@@ -463,26 +512,29 @@ export class TaskService {
 
   addChecklistItem(taskId: string, text: string): { id: string; text: string } {
     const id = nanoid();
-    const pos = (
-      db
-        .prepare(
-          'SELECT COALESCE(MAX(position), -1) + 1 AS p FROM task_checklist WHERE task_id = ?'
-        )
-        .get(taskId) as { p: number }
-    ).p;
-    db.prepare(
-      'INSERT INTO task_checklist (id, task_id, text, completed, position) VALUES (?, ?, ?, 0, ?)'
-    ).run(id, taskId, text.trim(), pos);
-    return { id, text: text.trim() };
+    const trimmed = text.trim();
+    db.transaction(() => {
+      const pos = (
+        db
+          .query(
+            'SELECT COALESCE(MAX(position), -1) + 1 AS p FROM task_checklist WHERE task_id = ?'
+          )
+          .get(taskId) as { p: number }
+      ).p;
+      db.query(
+        'INSERT INTO task_checklist (id, task_id, text, completed, position) VALUES (?, ?, ?, 0, ?)'
+      ).run(id, taskId, trimmed, pos);
+    })();
+    return { id, text: trimmed };
   }
 
   toggleChecklistItem(taskId: string, itemId: string): boolean {
     const row = db
-      .prepare('SELECT completed FROM task_checklist WHERE id = ? AND task_id = ?')
+      .query('SELECT completed FROM task_checklist WHERE id = ? AND task_id = ?')
       .get(itemId, taskId) as { completed: number } | undefined;
     if (!row) throw new NotFoundError('Checklist item');
     const next = row.completed ? 0 : 1;
-    db.prepare('UPDATE task_checklist SET completed = ? WHERE id = ? AND task_id = ?').run(
+    db.query('UPDATE task_checklist SET completed = ? WHERE id = ? AND task_id = ?').run(
       next,
       itemId,
       taskId
@@ -492,14 +544,14 @@ export class TaskService {
 
   updateChecklistItem(taskId: string, itemId: string, text: string): void {
     const result = db
-      .prepare('UPDATE task_checklist SET text = ? WHERE id = ? AND task_id = ?')
+      .query('UPDATE task_checklist SET text = ? WHERE id = ? AND task_id = ?')
       .run(text.trim(), itemId, taskId);
     if (result.changes === 0) throw new NotFoundError('Checklist item');
   }
 
   deleteChecklistItem(taskId: string, itemId: string): void {
     const result = db
-      .prepare('DELETE FROM task_checklist WHERE id = ? AND task_id = ?')
+      .query('DELETE FROM task_checklist WHERE id = ? AND task_id = ?')
       .run(itemId, taskId);
     if (result.changes === 0) throw new NotFoundError('Checklist item');
   }

@@ -5,6 +5,7 @@ import { serve } from 'bun';
 import { ErrorPage } from './components/error';
 import { Layout } from './components/layout';
 import { db } from './config/database';
+import { EMBEDDED_PUBLIC_ASSETS, EMBEDDED_VENDOR_ASSETS } from './config/embedded-assets';
 import { latestMigrationFile, runMigrations } from './config/migrations';
 import {
   closeAllSockets,
@@ -18,13 +19,16 @@ import { handleBoardRoutes } from './routes/boards';
 import { handleChecklistRoutes } from './routes/checklist';
 import { handleExtraRoutes } from './routes/extras';
 import { handleMcpRoute } from './routes/mcp';
+import { handleOAuthAuthorizeRoutes, handleOAuthPublicRoutes } from './routes/oauth';
 import { handlePageRoutes } from './routes/pages';
 import { handleTaskRoutes } from './routes/tasks';
 import { handleTeamRoutes } from './routes/teams';
-import { ensureUploadDir } from './services/attachment.service';
+import { attachmentService, ensureUploadDir } from './services/attachment.service';
+import { oauthService } from './services/oauth.service';
+import { userService } from './services/user.service';
 import { externalOrigin, resolvePublicPath, withSecurityHeaders } from './utils/html';
-import { serveAvatar } from './utils/http';
-import { logError, logInfo } from './utils/logger';
+import { serveAvatar, setRequestPeerIp } from './utils/http';
+import { logError, logInfo, logWarn } from './utils/logger';
 import { resetRateLimit } from './utils/rate-limit';
 
 export { resetRateLimit };
@@ -45,18 +49,25 @@ export async function handleRequest(
   const url = new URL(req.url);
   const method = req.method;
 
+  if (server) {
+    setRequestPeerIp(req, server.requestIP(req)?.address);
+  }
+
   // WebSocket upgrade — checked before CSRF/auth (has its own auth + Origin check)
   // Successful upgrade returns undefined; Bun then sends the 101 response.
   if (url.pathname === '/ws/board' && server) {
     return handleWsUpgrade(req, server, url);
   }
 
-  // MCP endpoint — bearer-token auth, checked before the CSRF gate. Browsers
-  // never send Authorization headers ambiently, so Origin checks don't apply.
+  // MCP endpoint — bearer-token/OAuth auth, checked before the CSRF gate.
   if (url.pathname === '/api/mcp') {
     const mcpRes = await handleMcpRoute(req, url, method);
     if (mcpRes) return secured(mcpRes);
   }
+
+  // OAuth 2.1 discovery, dynamic client registration, token & revocation endpoints.
+  const oauthPublicRes = await handleOAuthPublicRoutes(req, url, method);
+  if (oauthPublicRes) return secured(oauthPublicRes);
 
   // CSRF protection for mutating requests.
   // Always reject mismatched Origin. In production also require Origin or Referer
@@ -94,10 +105,10 @@ export async function handleRequest(
   }
   if (url.pathname === '/ready' && method === 'GET') {
     try {
-      db.prepare('SELECT 1').get();
+      db.query('SELECT 1').get();
       const latestName = latestMigrationFile();
       if (!latestName) throw new Error('No migrations found');
-      const latest = db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(latestName);
+      const latest = db.query('SELECT 1 FROM schema_migrations WHERE name = ?').get(latestName);
       if (!latest) throw new Error('Database migrations are incomplete');
       accessSync(ensureUploadDir(), constants.W_OK);
       return secured(
@@ -115,26 +126,8 @@ export async function handleRequest(
     }
   }
 
-  // Static file serving (path-traversal safe)
-  const vendorAssets: Record<string, { path: string; type: string }> = {
-    '/vendor/pico.min.css': {
-      path: join(process.cwd(), 'node_modules', '@picocss', 'pico', 'css', 'pico.min.css'),
-      type: 'text/css; charset=utf-8',
-    },
-    '/vendor/htmx.min.js': {
-      path: join(process.cwd(), 'node_modules', 'htmx.org', 'dist', 'htmx.min.js'),
-      type: 'application/javascript; charset=utf-8',
-    },
-    '/vendor/htmx-ws.min.js': {
-      path: join(process.cwd(), 'node_modules', 'htmx-ext-ws', 'dist', 'ws.min.js'),
-      type: 'application/javascript; charset=utf-8',
-    },
-    '/vendor/alpine.min.js': {
-      path: join(process.cwd(), 'node_modules', '@alpinejs', 'csp', 'dist', 'cdn.min.js'),
-      type: 'application/javascript; charset=utf-8',
-    },
-  };
-  const vendorAsset = vendorAssets[url.pathname];
+  // Static file serving (path-traversal safe, embedded fallback for single-binary mode)
+  const vendorAsset = EMBEDDED_VENDOR_ASSETS[url.pathname];
   if (vendorAsset && method === 'GET') {
     const file = Bun.file(vendorAsset.path);
     if (!(await file.exists())) return secured(new Response('Not found', { status: 404 }));
@@ -158,19 +151,24 @@ export async function handleRequest(
     if (!filePath) {
       return secured(new Response('Not found', { status: 404 }));
     }
-    const file = Bun.file(filePath);
-    if (!(await file.exists())) {
+    const diskFile = Bun.file(filePath);
+    const embedded = EMBEDDED_PUBLIC_ASSETS[url.pathname];
+    const hasDiskFile = await diskFile.exists();
+    const file = hasDiskFile ? diskFile : embedded ? Bun.file(embedded.path) : null;
+    if (!file || (!hasDiskFile && !(await file.exists()))) {
       return secured(new Response('Not found', { status: 404 }));
     }
     // Set Content-Type explicitly: re-wrapping Bun.file Responses can drop the
     // inferred type, which breaks browsers (empty MIME → CSS/JS refused).
-    const type = url.pathname.endsWith('.css')
-      ? 'text/css; charset=utf-8'
-      : url.pathname.endsWith('.js')
-        ? 'application/javascript; charset=utf-8'
-        : url.pathname.endsWith('.svg')
-          ? 'image/svg+xml'
-          : file.type || 'application/octet-stream';
+    const type =
+      embedded?.type ??
+      (url.pathname.endsWith('.css')
+        ? 'text/css; charset=utf-8'
+        : url.pathname.endsWith('.js')
+          ? 'application/javascript; charset=utf-8'
+          : url.pathname.endsWith('.svg')
+            ? 'image/svg+xml'
+            : file.type || 'application/octet-stream');
     return secured(
       new Response(file, {
         headers: { 'Content-Type': type },
@@ -186,6 +184,7 @@ export async function handleRequest(
   // Route groups — order matters (first match wins)
   const handlers = [
     handleAuthRoutes,
+    handleOAuthAuthorizeRoutes,
     handlePageRoutes,
     handleTeamRoutes,
     handleBoardRoutes,
@@ -215,7 +214,26 @@ export async function handleRequest(
 
 // Start the HTTP server only when run directly (not when imported by tests).
 if (import.meta.main) {
+  const configuredAppUrl = process.env.APP_URL?.trim();
+  if (configuredAppUrl) {
+    try {
+      new URL(configuredAppUrl);
+    } catch {
+      throw new Error(`Invalid APP_URL: "${configuredAppUrl}" must be an absolute URL`);
+    }
+  } else if (process.env.NODE_ENV === 'production') {
+    logWarn(
+      'server',
+      'NODE_ENV=production without APP_URL set. This is fine for direct LAN HTTP access, ' +
+        'but behind a reverse proxy you should set APP_URL to your browser-facing URL.'
+    );
+  }
+
   runMigrations(db);
+  attachmentService.reconcileTempFiles();
+  userService.purgeExpiredSessions();
+  oauthService.purgeExpired();
+
   const server = serve<WsData>({
     port: process.env.PORT ? parseInt(process.env.PORT, 10) : 3000,
     maxRequestBodySize: 12 * 1024 * 1024,
@@ -242,22 +260,35 @@ if (import.meta.main) {
   });
 
   realtime.init(server);
-  const sweepInterval = setInterval(sweepUnauthorizedSockets, 60_000);
+  const sweepInterval = setInterval(() => {
+    sweepUnauthorizedSockets();
+    userService.purgeExpiredSessions();
+    oauthService.purgeExpired();
+  }, 60_000);
   sweepInterval.unref();
 
   let shuttingDown = false;
-  const shutdown = (signal: string) => {
+  const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     logInfo('server', `Received ${signal}, shutting down gracefully`);
     clearInterval(sweepInterval);
     closeAllSockets();
-    server.stop();
+    try {
+      await server.stop();
+    } catch (error) {
+      logError('server', error);
+    }
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (error) {
+      logError('server', error);
+    }
     db.close();
     process.exit(0);
   };
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
 
   logInfo('server', `Server running at http://localhost:${server.port}`, {
     port: server.port,

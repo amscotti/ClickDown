@@ -17,13 +17,14 @@ export interface TeamMember {
   joinedAt: Date;
 }
 
-export const TEAM_ROLES = ['owner', 'admin', 'member'] as const;
+export const TEAM_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
 export type TeamRole = (typeof TEAM_ROLES)[number];
 
 export const TeamRole = {
   Owner: 'owner',
   Admin: 'admin',
   Member: 'member',
+  Viewer: 'viewer',
 } as const;
 
 export interface TeamWithMemberCount extends Team {

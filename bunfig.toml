@@ -1,3 +1,7 @@
+[install]
+# Supply-chain safeguard: only install package versions published at least 10 days ago.
+minimumReleaseAge = 864000
+
 [test]
 # Coverage is opt-in via the `--coverage` flag (see `bun run test:coverage`).
 # Reporters: "text" prints the table to stdout, "lcov" writes coverage/lcov.info

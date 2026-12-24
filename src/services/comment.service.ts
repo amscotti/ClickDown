@@ -15,7 +15,7 @@ export interface TaskComment {
 export class CommentService {
   listForTask(taskId: string): TaskComment[] {
     const rows = db
-      .prepare(
+      .query(
         `SELECT c.*, u.display_name as user_name, u.avatar_seed as user_avatar_seed
          FROM task_comments c
          JOIN users u ON u.id = c.user_id
@@ -48,7 +48,7 @@ export class CommentService {
   add(taskId: string, userId: string, body: string): TaskComment {
     const id = nanoid();
     const now = new Date().toISOString();
-    db.prepare(
+    db.query(
       'INSERT INTO task_comments (id, task_id, user_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(id, taskId, userId, body.trim(), now, now);
     const list = this.listForTask(taskId);
@@ -58,14 +58,14 @@ export class CommentService {
   }
 
   delete(commentId: string, userId: string, isAdmin: boolean): void {
-    const row = db.prepare('SELECT user_id FROM task_comments WHERE id = ?').get(commentId) as
+    const row = db.query('SELECT user_id FROM task_comments WHERE id = ?').get(commentId) as
       | { user_id: string }
       | undefined;
     if (!row) throw new Error('Comment not found');
     if (row.user_id !== userId && !isAdmin) {
       throw new Error('Access Denied');
     }
-    db.prepare('DELETE FROM task_comments WHERE id = ?').run(commentId);
+    db.query('DELETE FROM task_comments WHERE id = ?').run(commentId);
   }
 }
 

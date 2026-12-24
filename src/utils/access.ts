@@ -111,6 +111,16 @@ export function accessTask(taskId: string, user: AuthUser): TaskAccess | Respons
   }
 }
 
+/** Task by id; require edit access (owner, admin, or member — rejects viewers). */
+export function accessTaskEdit(taskId: string, user: AuthUser): TaskAccess | Response {
+  const access = accessTask(taskId, user);
+  if (access instanceof Response) return access;
+  if (!teamService.canEditTasks(access.team.id, user.id)) {
+    return denied(403, 'Access Denied: view-only members cannot edit tasks');
+  }
+  return access;
+}
+
 /** Task with details; require membership. */
 export function accessTaskDetails(taskId: string, user: AuthUser): TaskDetailsAccess | Response {
   try {

@@ -1,12 +1,16 @@
 import type { PropsWithChildren } from '@kitajs/html';
+import type { OAuthGrantSummary } from '../../services/oauth.service';
 import type { ApiToken } from '../../services/token.service';
 import { alpine } from '../../utils/html';
 
 interface ProfilePageProps {
   user: { avatarSeed: string; displayName: string; email: string };
   tokens?: ApiToken[];
+  oauthGrants?: OAuthGrantSummary[];
   /** Newly created token, shown exactly once. */
   newToken?: string;
+  /** Error message when token creation fails. */
+  tokenError?: string;
   /** Absolute MCP endpoint URL shown in setup instructions (e.g. http://localhost:3000/api/mcp). */
   mcpUrl?: string;
 }
@@ -14,7 +18,9 @@ interface ProfilePageProps {
 export function ProfilePage({
   user,
   tokens = [],
+  oauthGrants = [],
   newToken,
+  tokenError,
   mcpUrl = 'http://localhost:3000/api/mcp',
 }: PropsWithChildren<ProfilePageProps>) {
   return (
@@ -39,7 +45,7 @@ export function ProfilePage({
               <a
                 href="/dashboard"
                 class="secondary"
-                style="display: flex; align-items: center; gap: 0.5rem; text-decoration: none; padding: 0.5rem 0.75rem; border-radius: 4px; color: var(--pico-color); transition: background 0.15s ease;"
+                style="display: flex; align-items: center; justify-content: flex-start; text-align: left; gap: 0.5rem; text-decoration: none; padding: 0.5rem 0.75rem; border-radius: 4px; color: var(--pico-color); transition: background 0.15s ease;"
               >
                 <svg
                   aria-hidden="true"
@@ -64,8 +70,9 @@ export function ProfilePage({
             <li style="margin: 0; padding: 0;">
               <a
                 href="/profile"
-                class="active"
-                style="display: flex; align-items: center; gap: 0.5rem; text-decoration: none; padding: 0.5rem 0.75rem; border-radius: 4px; background: rgba(99, 102, 241, 0.15); color: var(--primary-400); font-weight: 500;"
+                class="active profile-nav-active"
+                aria-current="page"
+                style="display: flex; align-items: center; justify-content: flex-start; text-align: left; gap: 0.5rem; text-decoration: none; padding: 0.5rem 0.75rem; border-radius: 4px; font-weight: 500;"
               >
                 <svg
                   aria-hidden="true"
@@ -106,7 +113,7 @@ export function ProfilePage({
           class="card"
           style="margin-bottom: 2rem; padding: 2rem; border-radius: var(--pico-border-radius); background: var(--pico-card-background-color); border: 1px solid var(--pico-border-color); box-shadow: var(--shadow-sm);"
         >
-          <h3 style="font-size: 1.25rem; margin-top: 0; margin-bottom: 1.5rem; font-weight: 600; color: var(--pico-color); display: flex; align-items: center; gap: 0.5rem;">
+          <h2 style="font-size: 1.25rem; margin-top: 0; margin-bottom: 1.5rem; font-weight: 600; color: var(--pico-color); display: flex; align-items: center; gap: 0.5rem;">
             <svg
               aria-hidden="true"
               xmlns="http://www.w3.org/2000/svg"
@@ -124,7 +131,7 @@ export function ProfilePage({
               <circle cx="12" cy="7" r="4"></circle>
             </svg>
             Personal Information
-          </h3>
+          </h2>
 
           <form method="post" hx-post="/profile" hx-target="#profile-errors" hx-swap="innerHTML">
             <div id="profile-errors"></div>
@@ -195,7 +202,7 @@ export function ProfilePage({
           style="padding: 2rem; border-radius: var(--pico-border-radius); background: var(--pico-card-background-color); border: 1px solid var(--pico-border-color); box-shadow: var(--shadow-sm);"
           x-data="passwordChangeForm"
         >
-          <h3 style="font-size: 1.25rem; margin-top: 0; margin-bottom: 1.5rem; font-weight: 600; color: var(--pico-color); display: flex; align-items: center; gap: 0.5rem;">
+          <h2 style="font-size: 1.25rem; margin-top: 0; margin-bottom: 1.5rem; font-weight: 600; color: var(--pico-color); display: flex; align-items: center; gap: 0.5rem;">
             <svg
               aria-hidden="true"
               xmlns="http://www.w3.org/2000/svg"
@@ -213,7 +220,7 @@ export function ProfilePage({
               <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
             </svg>
             Change Password
-          </h3>
+          </h2>
 
           <form method="post" hx-post="/profile" hx-target="#password-errors" hx-swap="innerHTML">
             <div id="password-errors"></div>
@@ -268,7 +275,11 @@ export function ProfilePage({
               </div>
             </div>
 
-            <div x-show="password !== ''" style="margin-top: -0.5rem; margin-bottom: 1.5rem;">
+            <div
+              x-show="password !== ''"
+              x-cloak
+              style="margin-top: -0.5rem; margin-bottom: 1.5rem;"
+            >
               <div
                 class="password-requirements"
                 style="font-size: 0.85rem; color: var(--pico-muted-color);"
@@ -295,12 +306,14 @@ export function ProfilePage({
               <div style="margin-top: 0.5rem;">
                 <span
                   x-show="confirmPassword !== '' && !passwordsMatch"
+                  x-cloak
                   style="display: block; font-size: 0.85rem; color: var(--pico-color-danger);"
                 >
                   ❌ Passwords do not match
                 </span>
                 <span
                   x-show="confirmPassword !== '' && passwordsMatch"
+                  x-cloak
                   style="display: block; font-size: 0.85rem; color: var(--pico-color-success);"
                 >
                   ✓ Passwords match
@@ -324,7 +337,7 @@ export function ProfilePage({
           class="card"
           style="margin-top: 2rem; padding: 2rem; border-radius: var(--pico-border-radius); background: var(--pico-card-background-color); border: 1px solid var(--pico-border-color); box-shadow: var(--shadow-sm);"
         >
-          <h3 style="font-size: 1.25rem; margin-top: 0; margin-bottom: 0.5rem; font-weight: 600; color: var(--pico-color); display: flex; align-items: center; gap: 0.5rem;">
+          <h2 style="font-size: 1.25rem; margin-top: 0; margin-bottom: 0.5rem; font-weight: 600; color: var(--pico-color); display: flex; align-items: center; gap: 0.5rem;">
             <svg
               aria-hidden="true"
               xmlns="http://www.w3.org/2000/svg"
@@ -341,16 +354,102 @@ export function ProfilePage({
               <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
               <path d="M7 8h10M7 12h6M7 16h8"></path>
             </svg>
-            API Tokens (MCP)
-          </h3>
+            AI Agents (MCP)
+          </h2>
           <p style="font-size: 0.85rem; color: var(--pico-muted-color); margin-bottom: 1rem;">
-            Tokens let AI agents use the MCP endpoint at <code>POST /api/mcp</code> to read and
-            manage tasks as you. Treat tokens like passwords.
+            Connect AI agents (Claude Code, Cursor, etc.) to ClickDown at <code safe>{mcpUrl}</code>
+            . Use <strong>OAuth 2.1</strong> (recommended, no static secrets) or an optional{' '}
+            <strong>Personal API Token</strong> for headless scripts.
+          </p>
+
+          <div
+            class="oauth-setup-card"
+            style="margin-bottom: 1.5rem; padding: 1rem; border: 1px solid var(--pico-border-color); border-radius: var(--pico-border-radius); background: var(--pico-background-color);"
+          >
+            <h3 style="font-size: 1rem; margin: 0 0 0.5rem 0;">
+              OAuth 2.1 <span class="role-badge owner">Recommended</span>
+            </h3>
+            <p style="font-size: 0.85rem; color: var(--pico-muted-color); margin: 0 0 0.75rem 0;">
+              Add ClickDown with no token needed — your agent opens a browser consent prompt with
+              PKCE and automatically refreshes access.
+            </p>
+            <div style="display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem;">
+              <code
+                id="oauth-claude-command"
+                safe
+                style="flex: 1; padding: 0.5rem 0.75rem; background: var(--pico-card-background-color); border: 1px solid var(--pico-border-color); border-radius: 4px; font-size: 0.8rem; word-break: break-all;"
+              >{`claude mcp add --transport http clickdown ${mcpUrl}`}</code>
+              <button
+                type="button"
+                class="secondary outline"
+                style="white-space: nowrap; margin: 0;"
+                data-copy-target="#oauth-claude-command"
+              >
+                Copy
+              </button>
+            </div>
+            {oauthGrants.length > 0 ? (
+              <div class="table-scroll">
+                <table style="margin: 0.75rem 0 0 0; font-size: 0.85rem;">
+                  <thead>
+                    <tr>
+                      <th style="padding: 0.5rem;">Connected App</th>
+                      <th style="padding: 0.5rem;">Scope</th>
+                      <th style="padding: 0.5rem;">Last used</th>
+                      <th style="padding: 0.5rem;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {oauthGrants.map((g) => (
+                      <tr>
+                        <td style="padding: 0.5rem;" safe>
+                          {g.clientName}
+                        </td>
+                        <td style="padding: 0.5rem;">
+                          <code safe>{g.scope}</code>
+                        </td>
+                        <td style="padding: 0.5rem; color: var(--pico-muted-color);">
+                          {g.lastUsedAt ? (
+                            <time datetime={g.lastUsedAt.toISOString()} data-local-time="datetime">
+                              {g.lastUsedAt.toLocaleString()}
+                            </time>
+                          ) : (
+                            'Never'
+                          )}
+                        </td>
+                        <td style="padding: 0.5rem;">
+                          <button
+                            type="button"
+                            class="secondary outline"
+                            style="margin: 0; padding: 0.25rem 0.75rem; font-size: 0.8rem; color: var(--color-danger); border-color: var(--color-danger);"
+                            hx-post={`/profile/oauth/${g.id}/revoke`}
+                            hx-swap="none"
+                            hx-confirm={`Disconnect "${g.clientName}"?`}
+                            aria-label={`Revoke OAuth access for ${g.clientName}`}
+                          >
+                            Disconnect
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <small style="color: var(--pico-muted-color);">
+                No active OAuth connections yet.
+              </small>
+            )}
+          </div>
+
+          <h3 style="font-size: 1rem; margin: 0 0 0.5rem 0;">Personal API Tokens (Optional)</h3>
+          <p style="font-size: 0.85rem; color: var(--pico-muted-color); margin-bottom: 1rem;">
+            For scripts, CI, or clients without OAuth support. Treat tokens like passwords.
           </p>
 
           <details style="margin-bottom: 1.5rem; font-size: 0.85rem;">
             <summary style="cursor: pointer; font-weight: 600; color: var(--pico-primary);">
-              Setup: connect Claude Code (or another MCP client)
+              Setup: connect with a static bearer token
             </summary>
             <div style="margin-top: 0.75rem; padding: 1rem; border: 1px solid var(--pico-border-color); border-radius: var(--pico-border-radius); background: var(--pico-background-color);">
               <p style="margin-top: 0;">
@@ -360,8 +459,9 @@ export function ProfilePage({
                 <strong>2.</strong> In a terminal, register ClickDown with Claude Code:
               </p>
               <pre style="padding: 0.75rem; border-radius: 4px; overflow-x: auto; font-size: 0.8rem;">
-                <code>{`claude mcp add --transport http clickdown ${mcpUrl} \\
-  --header "Authorization: Bearer &lt;your-token&gt;"`}</code>
+                <code
+                  safe
+                >{`claude mcp add --transport http clickdown ${mcpUrl} \\\n  --header "Authorization: Bearer <your-token>"`}</code>
               </pre>
               <p>
                 <strong>3.</strong> In Claude Code, run <code>/mcp</code> to verify the connection.
@@ -375,18 +475,18 @@ export function ProfilePage({
                 clients:
               </p>
               <pre style="padding: 0.75rem; border-radius: 4px; overflow-x: auto; font-size: 0.8rem;">
-                <code>{`{
-  "mcpServers": {
-    "clickdown": {
-      "type": "http",
-      "url": "${mcpUrl}",
-      "headers": { "Authorization": "Bearer &lt;your-token&gt;" }
-    }
-  }
-}`}</code>
+                <code
+                  safe
+                >{`{\n  "mcpServers": {\n    "clickdown": {\n      "type": "http",\n      "url": "${mcpUrl}",\n      "headers": { "Authorization": "Bearer <your-token>" }\n    }\n  }\n}`}</code>
               </pre>
             </div>
           </details>
+
+          {tokenError && (
+            <p role="alert" class="inline-error" style="margin-bottom: 1rem;">
+              <span safe>{tokenError}</span>
+            </p>
+          )}
 
           {newToken && (
             <div
@@ -442,7 +542,11 @@ export function ProfilePage({
             action="/profile/tokens"
             style="display: flex; gap: 0.75rem; margin-bottom: 1.5rem;"
           >
+            <label for="newTokenName" class="sr-only">
+              Token name
+            </label>
             <input
+              id="newTokenName"
               type="text"
               name="name"
               placeholder="Token name (e.g. claude-code)"
@@ -457,49 +561,61 @@ export function ProfilePage({
 
           {tokens.length === 0 ? (
             <p style="font-size: 0.9rem; color: var(--pico-muted-color); margin: 0;">
-              No tokens yet. Create one to connect an AI agent.
+              No tokens yet. Create one to connect a script or headless agent.
             </p>
           ) : (
-            <table style="margin: 0; font-size: 0.9rem;">
-              <thead>
-                <tr>
-                  <th style="padding: 0.5rem;">Name</th>
-                  <th style="padding: 0.5rem;">Token</th>
-                  <th style="padding: 0.5rem;">Last used</th>
-                  <th style="padding: 0.5rem;">Created</th>
-                  <th style="padding: 0.5rem;"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {tokens.map((t) => (
+            <div class="table-scroll">
+              <table style="margin: 0; font-size: 0.9rem;">
+                <thead>
                   <tr>
-                    <td style="padding: 0.5rem;" safe>
-                      {t.name}
-                    </td>
-                    <td style="padding: 0.5rem;">
-                      <code safe>{t.prefix}…</code>
-                    </td>
-                    <td style="padding: 0.5rem; color: var(--pico-muted-color);">
-                      {t.lastUsedAt ? t.lastUsedAt.toLocaleString() : 'Never'}
-                    </td>
-                    <td style="padding: 0.5rem; color: var(--pico-muted-color);">
-                      {t.createdAt.toLocaleDateString()}
-                    </td>
-                    <td style="padding: 0.5rem;">
-                      <button
-                        type="button"
-                        class="secondary outline"
-                        style="margin: 0; padding: 0.25rem 0.75rem; font-size: 0.8rem; color: var(--color-danger); border-color: var(--color-danger);"
-                        hx-post={`/profile/tokens/${t.id}/revoke`}
-                        hx-confirm="Revoke this token? Agents using it will lose access immediately."
-                      >
-                        Revoke
-                      </button>
-                    </td>
+                    <th style="padding: 0.5rem;">Name</th>
+                    <th style="padding: 0.5rem;">Token</th>
+                    <th style="padding: 0.5rem;">Last used</th>
+                    <th style="padding: 0.5rem;">Created</th>
+                    <th style="padding: 0.5rem;">Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {tokens.map((t) => (
+                    <tr>
+                      <td style="padding: 0.5rem;" safe>
+                        {t.name}
+                      </td>
+                      <td style="padding: 0.5rem;">
+                        <code safe>{t.prefix}…</code>
+                      </td>
+                      <td style="padding: 0.5rem; color: var(--pico-muted-color);">
+                        {t.lastUsedAt ? (
+                          <time datetime={t.lastUsedAt.toISOString()} data-local-time="datetime">
+                            {t.lastUsedAt.toLocaleString()}
+                          </time>
+                        ) : (
+                          'Never'
+                        )}
+                      </td>
+                      <td style="padding: 0.5rem; color: var(--pico-muted-color);">
+                        <time datetime={t.createdAt.toISOString()} data-local-time="date">
+                          {t.createdAt.toLocaleDateString()}
+                        </time>
+                      </td>
+                      <td style="padding: 0.5rem;">
+                        <button
+                          type="button"
+                          class="secondary outline"
+                          style="margin: 0; padding: 0.25rem 0.75rem; font-size: 0.8rem; color: var(--color-danger); border-color: var(--color-danger);"
+                          hx-post={`/profile/tokens/${t.id}/revoke`}
+                          hx-swap="none"
+                          hx-confirm="Revoke this token? Agents using it will lose access immediately."
+                          aria-label={`Revoke token ${t.name}`}
+                        >
+                          Revoke
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       </section>

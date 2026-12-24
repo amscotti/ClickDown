@@ -22,7 +22,8 @@ export function TeamList({ teams }: TeamListProps) {
                 <div class="team-info">
                   <strong safe>{team.name}</strong>
                   <small>
-                    {team.memberCount} members, {team.boardCount} boards
+                    {team.memberCount} {team.memberCount === 1 ? 'member' : 'members'},{' '}
+                    {team.boardCount} {team.boardCount === 1 ? 'board' : 'boards'}
                   </small>
                 </div>
               </a>
@@ -32,8 +33,8 @@ export function TeamList({ teams }: TeamListProps) {
       )}
 
       <div class="sidebar-team-actions">
-        <a
-          href="/teams/new"
+        <button
+          type="button"
           hx-get="/teams/new"
           hx-target="#modal-container"
           class="sidebar-action-link"
@@ -52,10 +53,12 @@ export function TeamList({ teams }: TeamListProps) {
             <line x1="5" y1="12" x2="19" y2="12"></line>
           </svg>
           Create Team
-        </a>
-        <span class="sidebar-actions-divider">|</span>
-        <a
-          href="/teams/join-modal"
+        </button>
+        <span class="sidebar-actions-divider" aria-hidden="true">
+          |
+        </span>
+        <button
+          type="button"
           hx-get="/teams/join-modal"
           hx-target="#modal-container"
           class="sidebar-action-link"
@@ -74,7 +77,7 @@ export function TeamList({ teams }: TeamListProps) {
             <circle cx="9" cy="7" r="4"></circle>
           </svg>
           Join Team
-        </a>
+        </button>
       </div>
     </>
   );

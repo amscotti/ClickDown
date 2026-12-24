@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { renderMarkdown } from '../../src/utils/markdown';
+import { renderMarkdown, stripMarkdown } from '../../src/utils/markdown';
 
 describe('Markdown renderer', () => {
   test('returns empty string for empty / whitespace input', () => {
@@ -77,4 +77,24 @@ test('renders ordered lists with sequential numbers', () => {
   expect(out).toContain('<ol>');
   expect(out).toContain('<li>first</li>');
   expect(out).toContain('<li>third</li>');
+});
+
+test('does not corrupt links containing asterisks with italic formatting', () => {
+  const out = renderMarkdown('[ref](https://example.com/a*b*c)');
+  expect(out).toContain('href="https://example.com/a*b*c"');
+  expect(out).not.toContain('<em>');
+});
+
+test('literal %%CODE0%% text does not collide with code span placeholders', () => {
+  const out = renderMarkdown('literal %%CODE0%% and `real`');
+  expect(out).toContain('%%CODE0%%');
+  expect(out).toContain('<code>real</code>');
+});
+
+test('stripMarkdown removes markdown syntax for compact card previews', () => {
+  const out = stripMarkdown(
+    '# Heading\n**bold** *italic* `code` [link](https://example.com)\n- item'
+  );
+  expect(out).toBe('Heading bold italic code link item');
+  expect(stripMarkdown(null)).toBe('');
 });

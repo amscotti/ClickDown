@@ -82,8 +82,8 @@ test.describe('ClickDown E2E Column Reordering', () => {
     // Default order
     const columns = page.locator('.kanban-column');
     await expect(columns).toHaveCount(4);
-    await expect(columns.nth(0).locator('h3')).toContainText('Backlog');
-    await expect(columns.nth(3).locator('h3')).toContainText('Done');
+    await expect(columns.nth(0).locator('.column-title')).toContainText('Backlog');
+    await expect(columns.nth(3).locator('.column-title')).toContainText('Done');
 
     const backlogId = (await columns.nth(0).getAttribute('data-column-id')) ?? '';
     const doneId = (await columns.nth(3).getAttribute('data-column-id')) ?? '';
@@ -103,9 +103,9 @@ test.describe('ClickDown E2E Column Reordering', () => {
     await expect(page.locator('.kanban-column')).toHaveCount(4);
 
     const reordered = page.locator('.kanban-column');
-    await expect(reordered.nth(0).locator('h3')).toContainText('Done');
-    await expect(reordered.nth(1).locator('h3')).toContainText('Backlog');
-    await expect(reordered.nth(2).locator('h3')).toContainText('To Do');
-    await expect(reordered.nth(3).locator('h3')).toContainText('In Progress');
+    await expect(reordered.nth(0).locator('.column-title')).toContainText('Done');
+    await expect(reordered.nth(1).locator('.column-title')).toContainText('Backlog');
+    await expect(reordered.nth(2).locator('.column-title')).toContainText('To Do');
+    await expect(reordered.nth(3).locator('.column-title')).toContainText('In Progress');
   });
 });

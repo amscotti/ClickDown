@@ -43,11 +43,30 @@ export function disconnectUserFromTeam(userId: string, teamId: string): void {
   }
 }
 
+export function disconnectBoardSockets(boardId: string, reason = 'Board deleted'): void {
+  for (const ws of activeSockets) {
+    if (ws.data.boardId === boardId) ws.close(1008, reason);
+  }
+}
+
+export function disconnectTeamSockets(teamId: string, reason = 'Team deleted'): void {
+  for (const ws of activeSockets) {
+    try {
+      if (boardService.getById(ws.data.boardId).teamId === teamId) {
+        ws.close(1008, reason);
+      }
+    } catch {
+      ws.close(1008, 'Board unavailable');
+    }
+  }
+}
+
 export function sweepUnauthorizedSockets(): void {
+  const nowIso = new Date().toISOString();
   for (const ws of activeSockets) {
     const session = db
-      .prepare("SELECT 1 FROM sessions WHERE id = ? AND datetime(expires_at) > datetime('now')")
-      .get(ws.data.sessionId);
+      .query('SELECT 1 FROM sessions WHERE id = ? AND expires_at > ?')
+      .get(ws.data.sessionId, nowIso);
     if (!session) {
       ws.close(1008, 'Session expired');
       continue;

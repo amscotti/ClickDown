@@ -10,8 +10,10 @@ import { TeamJoinPage } from '../components/pages/team-join';
 import { db } from '../config/database';
 import { getSessionFromRequest } from '../middleware/auth';
 import { TeamRole } from '../models/team.model';
-import { disconnectUserFromTeam } from '../realtime/handlers';
+import { disconnectTeamSockets, disconnectUserFromTeam } from '../realtime/handlers';
+import { realtime } from '../realtime/realtime';
 import { createTeamSchema, joinTeamSchema, roleChangeSchema, updateTeamSchema } from '../schemas';
+import { boardService } from '../services/board.service';
 import { teamService } from '../services/team.service';
 import { accessTeamAdmin, accessTeamMember } from '../utils/access';
 import { externalOrigin } from '../utils/html';
@@ -89,7 +91,10 @@ export async function handleTeamRoutes(
       const team = teamService.getBySlug(slug);
 
       if (!teamService.validateInviteToken(team.id, token)) {
-        return inlineErrorResponse('Invalid or expired invite link', { status: 403 });
+        return inlineErrorResponse('Invalid or expired invite link', {
+          status: 403,
+          headers: { 'X-Swap-Error': 'true' },
+        });
       }
 
       // Check if already a member
@@ -127,7 +132,7 @@ export async function handleTeamRoutes(
     }
   }
 
-  // Team invite modal (protected, HTMX fragment)
+  // Team invite modal (protected, admin-only, HTMX fragment)
   if (url.pathname.match(/^\/teams\/[^/]+\/invite$/) && method === 'GET') {
     const user = requireUser(req);
     if (user instanceof Response) return user;
@@ -135,7 +140,7 @@ export async function handleTeamRoutes(
     const teamSlug = url.pathname.split('/')[2];
     if (!teamSlug) return null;
 
-    const access = accessTeamMember(teamSlug, user);
+    const access = accessTeamAdmin(teamSlug, user);
     if (access instanceof Response) return access;
     const { team } = access;
 
@@ -143,13 +148,7 @@ export async function handleTeamRoutes(
     const token = teamService.getOrCreateInviteToken(team.id);
     const inviteLink = `${externalOrigin(req)}/teams/${team.slug}/join?token=${encodeURIComponent(token)}`;
 
-    const html = await (
-      <TeamInvite
-        team={team}
-        inviteLink={inviteLink}
-        canRegenerate={teamService.isTeamAdmin(team.id, user.id)}
-      />
-    );
+    const html = await (<TeamInvite team={team} inviteLink={inviteLink} canRegenerate={true} />);
     return new Response(html, {
       headers: { 'Content-Type': 'text/html' },
     });
@@ -306,6 +305,10 @@ export async function handleTeamRoutes(
 
     try {
       teamService.removeMember(team.id, user.id);
+      disconnectUserFromTeam(user.id, team.id);
+      for (const b of boardService.getBoardsForTeam(team.id)) {
+        realtime.broadcastRefresh(b.id, user.id);
+      }
       return flashRedirect('/dashboard', 'info', 'You left the team', req);
     } catch (error) {
       logError('teams', error);
@@ -355,7 +358,8 @@ export async function handleTeamRoutes(
 
     const { team } = access;
     const isOwner = team.ownerId === user.id;
-    const html = await (<TeamEdit team={team} isOwner={isOwner} />);
+    const members = isOwner ? teamService.getTeamMembers(team.id) : [];
+    const html = await (<TeamEdit team={team} isOwner={isOwner} members={members} />);
     return new Response(html, {
       headers: { 'Content-Type': 'text/html' },
     });
@@ -420,6 +424,9 @@ export async function handleTeamRoutes(
           });
         }
 
+        // Disconnect all live viewers before deleting team & boards
+        disconnectTeamSockets(team.id);
+
         // Delete team
         teamService.deleteTeam(team.id);
 
@@ -430,6 +437,33 @@ export async function handleTeamRoutes(
         const errorMessage = error instanceof Error ? error.message : 'Failed to delete team';
         return errorArticleResponse(errorMessage);
       }
+    }
+  }
+
+  // Transfer ownership (protected, POST — owner only)
+  if (url.pathname.match(/^\/teams\/[^/]+\/transfer-ownership$/) && method === 'POST') {
+    const user = requireUser(req);
+    if (user instanceof Response) return user;
+
+    const teamSlug = url.pathname.split('/')[2] ?? '';
+    try {
+      const team = teamService.getBySlug(teamSlug);
+      if (!teamService.isTeamOwner(team.id, user.id)) {
+        return new Response('Access Denied: only the team owner can transfer ownership', {
+          status: 403,
+        });
+      }
+      const data = await parseFormData(req);
+      const newOwnerId = (data.newOwnerId || '').trim();
+      if (!newOwnerId) {
+        return inlineErrorResponse('Please select a team member');
+      }
+      teamService.transferOwnership(team.id, user.id, newOwnerId);
+      return flashRedirect(`/teams/${team.slug}`, 'success', 'Ownership transferred', req);
+    } catch (error) {
+      logError('teams', error);
+      const msg = error instanceof Error ? error.message : 'Failed to transfer ownership';
+      return flashRedirect(`/teams/${teamSlug}`, 'error', msg, req);
     }
   }
 
@@ -455,6 +489,9 @@ export async function handleTeamRoutes(
         return new Response('You cannot change your own owner role', { status: 400 });
       }
 
+      if (!teamService.isTeamMember(team.id, targetUserId)) {
+        return new Response('Member not found in this team', { status: 404 });
+      }
       const data = await parseFormData(req);
       const input = validateBody(data, roleChangeSchema);
       if (input instanceof Response) return input;
@@ -489,8 +526,14 @@ export async function handleTeamRoutes(
           status: 400,
         });
       }
+      if (!teamService.isTeamMember(team.id, targetUserId)) {
+        return new Response('Member not found in this team', { status: 404 });
+      }
       teamService.removeMember(team.id, targetUserId);
       disconnectUserFromTeam(targetUserId, team.id);
+      for (const b of boardService.getBoardsForTeam(team.id)) {
+        realtime.broadcastRefresh(b.id, user.id);
+      }
       return flashRedirect(`/teams/${team.slug}`, 'success', 'Member removed', req);
     } catch (error) {
       logError('teams', error);
@@ -530,7 +573,7 @@ export async function handleTeamRoutes(
 
         // Get boards for this team
         const boards = (db
-          .prepare(
+          .query(
             `
                 SELECT
                   b.*,

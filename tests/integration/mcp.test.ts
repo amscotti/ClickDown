@@ -418,4 +418,46 @@ describe('MCP endpoint', () => {
     const task = taskService.getByIdWithDetails(created.task.id);
     expect(task.title).toBe('Cross-check');
   });
+
+  test('add_task_link, get_task links, validation, and remove_task_link', async () => {
+    const created = (await rpc('create_task', { teamSlug, boardSlug, title: 'Linked task' })) as {
+      task: { id: string };
+    };
+    const taskId = created.task.id;
+
+    // Invalid URL returns isError: true
+    const badRes = await rpcRaw(
+      mcp('tools/call', {
+        name: 'add_task_link',
+        arguments: { taskId, url: 'javascript:alert(1)' },
+      })
+    );
+    const badBody = (await badRes.json()) as { result: { isError?: boolean } };
+    expect(badBody.result.isError).toBe(true);
+
+    // Valid URL adds link
+    const added = (await rpc('add_task_link', {
+      taskId,
+      url: 'https://github.com/acme/repo/pull/7',
+      title: 'PR #7',
+    })) as { added: boolean; link: { id: string; url: string; title: string | null } };
+    expect(added.added).toBe(true);
+    expect(added.link.title).toBe('PR #7');
+
+    // get_task returns links
+    const detail = (await rpc('get_task', { taskId })) as {
+      links: Array<{ id: string; url: string; title: string | null }>;
+    };
+    expect(detail.links).toHaveLength(1);
+    expect(detail.links[0]?.url).toBe('https://github.com/acme/repo/pull/7');
+
+    // Remove link
+    const removed = (await rpc('remove_task_link', { taskId, linkId: added.link.id })) as {
+      removed: boolean;
+    };
+    expect(removed.removed).toBe(true);
+
+    const after = (await rpc('get_task', { taskId })) as { links: unknown[] };
+    expect(after.links).toHaveLength(0);
+  });
 });

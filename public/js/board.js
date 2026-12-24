@@ -6,10 +6,19 @@ window.reloadBoardPreservingFilters = () => {
   const next = new URL(window.location.href);
   const search = document.querySelector('.board-search')?.value.trim() || '';
   const assigned = !!document.querySelector('input[name="assignedToMe"]')?.checked;
+  const priority = document.querySelector('select[name="priority"]')?.value || '';
+  const label = document.querySelector('select[name="label"]')?.value || '';
+  const assignee = document.querySelector('select[name="assignee"]')?.value || '';
   if (search) next.searchParams.set('q', search);
   else next.searchParams.delete('q');
   if (assigned) next.searchParams.set('assignedToMe', 'on');
   else next.searchParams.delete('assignedToMe');
+  if (priority) next.searchParams.set('priority', priority);
+  else next.searchParams.delete('priority');
+  if (label) next.searchParams.set('label', label);
+  else next.searchParams.delete('label');
+  if (assignee) next.searchParams.set('assignee', assignee);
+  else next.searchParams.delete('assignee');
   window.location.assign(next.toString());
 };
 
@@ -44,6 +53,9 @@ document.addEventListener('alpine:init', () => {
               });
             }
           } else if (data.type === 'roster') {
+            // Reset counts on roster so reconnects never double-count online viewers.
+            this.activeUsers = [];
+            this.connectionCounts = {};
             for (const u of data.users || []) {
               if (u.userId === currentUserId) continue;
               this.connectionCounts[u.userId] = (this.connectionCounts[u.userId] || 0) + 1;
@@ -77,7 +89,10 @@ document.addEventListener('alpine:init', () => {
               }
               return;
             }
-            if (window.isDragging) return;
+            if (window.isDragging) {
+              document.body.dataset.boardRefreshPending = '1';
+              return;
+            }
             window.reloadBoardPreservingFilters();
           }
         } catch {}
@@ -93,13 +108,18 @@ document.addEventListener('alpine:init', () => {
 
   Alpine.data('boardAnnouncements', () => ({
     announcement: '',
+    count: 0,
 
     init() {
       const wsWrapper = this.$el.closest('[ws-connect]') || document.body;
       this.onMessage = (e) => {
         const msg = e.detail.message;
-        if (typeof msg === 'string' && msg.includes('task-card')) {
-          this.announcement = 'Board updated';
+        if (
+          typeof msg === 'string' &&
+          (msg.includes('board-refresh') || msg.includes('task-card'))
+        ) {
+          this.count += 1;
+          this.announcement = `Board updated (${this.count})`;
         }
       };
       wsWrapper.addEventListener('htmx:wsAfterMessage', this.onMessage);
@@ -191,6 +211,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // Drag start & end for both column handles and task cards
   board.addEventListener('dragstart', (e) => {
     if (!(e.target instanceof Element)) return;
+    if (board.dataset.readonly === 'true') {
+      e.preventDefault();
+      return;
+    }
     const colHandle = e.target.closest('.column-drag-handle');
     if (colHandle) {
       const col = colHandle.closest('.kanban-column');
@@ -230,6 +254,10 @@ document.addEventListener('DOMContentLoaded', () => {
     draggedColumnId = null;
     setTimeout(() => {
       window.isDragging = false;
+      if (document.body.dataset.boardRefreshPending && !document.querySelector('dialog[open]')) {
+        delete document.body.dataset.boardRefreshPending;
+        window.reloadBoardPreservingFilters();
+      }
     }, 100);
     clearDragHighlights();
   });
@@ -258,6 +286,7 @@ document.addEventListener('DOMContentLoaded', () => {
     e.preventDefault();
     clearDragHighlights();
     if (!(e.target instanceof Element)) return;
+    if (board.dataset.readonly === 'true') return;
 
     const transferId = e.dataTransfer?.getData('text/plain') || '';
     const dragType = e.dataTransfer?.getData('drag-type') || '';
@@ -309,8 +338,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const searchActive = !!document.querySelector('.board-search')?.value.trim();
     const assignedOnly = !!document.querySelector('input[name="assignedToMe"]')?.checked;
+    const priorityFilter = !!document.querySelector('select[name="priority"]')?.value;
+    const labelFilter = !!document.querySelector('select[name="label"]')?.value;
+    const assigneeFilter = !!document.querySelector('select[name="assignee"]')?.value;
     const archivedView = new URLSearchParams(window.location.search).get('archived') === 'true';
-    if (searchActive || assignedOnly || archivedView) {
+    if (
+      searchActive ||
+      assignedOnly ||
+      priorityFilter ||
+      labelFilter ||
+      assigneeFilter ||
+      archivedView
+    ) {
       window.dispatchEvent(
         new CustomEvent('show-toast', {
           detail: { type: 'error', message: 'Clear board filters before reordering tasks' },
@@ -349,10 +388,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (response.headers.get('HX-Refresh') === 'true' || response.ok) {
       window.location.reload();
-    } else if (typeof htmx !== 'undefined') {
-      htmx.trigger(container, 'load');
     } else {
-      window.location.reload();
+      const msg = (await response.text().catch(() => '')) || 'Could not reorder tasks';
+      window.showToast?.({ type: 'error', message: msg });
+      if (typeof htmx !== 'undefined') {
+        htmx.trigger(document.body, 'task-updated');
+      } else {
+        window.location.reload();
+      }
     }
   });
 
@@ -380,6 +423,7 @@ document.addEventListener('DOMContentLoaded', () => {
       board.classList.toggle('bulk-mode');
       const on = board.classList.contains('bulk-mode');
       bulkToggle.textContent = on ? 'Cancel' : 'Select';
+      bulkToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
       if (!on) {
         for (const cb of document.querySelectorAll('.bulk-select-cb')) {
           cb.checked = false;

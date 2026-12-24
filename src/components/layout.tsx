@@ -21,12 +21,18 @@ export function Layout({
           <meta name="viewport" content="width=device-width, initial-scale=1.0" />
           <title safe>{title || 'ClickDown'} | ClickDown</title>
           <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+          <script src="/js/theme.js"></script>
           <link rel="stylesheet" href="/vendor/pico.min.css" />
           <link rel="stylesheet" href="/css/custom.css" />
         </head>
         <body>
+          <a href="#main-content" class="skip-link">
+            Skip to main content
+          </a>
           <Header user={user} />
-          <main class="container">{children}</main>
+          <main id="main-content" class="container">
+            {children}
+          </main>
 
           {/* Toast container (toasts are appended by showToast in /js/app.js) */}
           <div class="toast-container" role="status" aria-live="polite"></div>
@@ -132,17 +138,26 @@ function Header({ user }: { user?: NavUser }) {
               <div
                 class="user-dropdown-container"
                 x-data="{ open: false }"
-                {...alpine({ '@click.away': 'open = false' })}
+                {...alpine({
+                  '@click.away': 'open = false',
+                  '@keydown.escape.window': 'open = false',
+                })}
                 style="position: relative;"
               >
                 <button
-                  {...alpine({ '@click': 'open = !open' })}
+                  {...alpine({
+                    '@click': 'open = !open',
+                    ':aria-expanded': "open ? 'true' : 'false'",
+                  })}
                   class="user-dropdown-trigger"
                   type="button"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="user-dropdown-menu"
                 >
                   <img
                     src={`/api/avatar/${user.avatarSeed}?name=${encodeURIComponent(user.displayName)}`}
-                    alt={user.displayName}
+                    alt=""
                     class="avatar-small"
                   />
                   <span safe>{user.displayName}</span>
@@ -164,22 +179,18 @@ function Header({ user }: { user?: NavUser }) {
                   </svg>
                 </button>
                 <div
+                  id="user-dropdown-menu"
                   class="user-dropdown-menu"
+                  role="menu"
                   x-show="open"
-                  {...alpine({
-                    'x-transition:enter': 'transition ease-out duration-150',
-                    'x-transition:enter-start': 'opacity-0 transform scale-95',
-                    'x-transition:enter-end': 'opacity-100 transform scale-100',
-                    'x-transition:leave': 'transition ease-in duration-100',
-                    'x-transition:leave-start': 'opacity-100 transform scale-100',
-                    'x-transition:leave-end': 'opacity-0 transform scale-95',
-                  })}
-                  style="display: none; position: absolute; right: 0; top: calc(100% + 8px); background: var(--pico-card-background-color); border: 1px solid var(--pico-border-color); border-radius: var(--pico-border-radius); box-shadow: var(--shadow-lg); min-width: 180px; z-index: 100; overflow: hidden; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);"
+                  x-cloak
+                  style="display: none; position: absolute; right: 0; top: calc(100% + 8px); background: var(--pico-card-background-color); border: 1px solid var(--pico-border-color); border-radius: var(--pico-border-radius); box-shadow: var(--shadow-lg); min-width: 180px; z-index: 100; overflow: hidden;"
                 >
                   <ul style="list-style: none; margin: 0; padding: 0.25rem;">
-                    <li style="margin: 0; padding: 0;">
+                    <li style="margin: 0; padding: 0;" role="none">
                       <a
                         href="/dashboard"
+                        role="menuitem"
                         style="display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; text-decoration: none; font-size: 0.9rem; border-radius: 4px; transition: all 0.15s ease;"
                         class="dropdown-item"
                       >
@@ -203,9 +214,10 @@ function Header({ user }: { user?: NavUser }) {
                         Dashboard
                       </a>
                     </li>
-                    <li style="margin: 0; padding: 0;">
+                    <li style="margin: 0; padding: 0;" role="none">
                       <a
                         href="/profile"
+                        role="menuitem"
                         style="display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; text-decoration: none; font-size: 0.9rem; border-radius: 4px; transition: all 0.15s ease;"
                         class="dropdown-item"
                       >
@@ -227,16 +239,12 @@ function Header({ user }: { user?: NavUser }) {
                         Profile Settings
                       </a>
                     </li>
-                    <li style="margin: 0; padding: 0;">
+                    <li style="margin: 0; padding: 0;" role="none">
                       <hr style="margin: 0.25rem 0; border: none; border-top: 1px solid var(--pico-border-color);" />
                     </li>
-                    <li style="margin: 0; padding: 0;">
+                    <li style="margin: 0; padding: 0;" role="none">
                       <form method="POST" action="/logout" style="margin: 0; padding: 0;">
-                        <button
-                          type="submit"
-                          style="display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; width: 100%; background: none; border: none; font-size: 0.9rem; color: var(--pico-color); cursor: pointer; border-radius: 4px; transition: all 0.15s ease; font-family: inherit;"
-                          class="dropdown-item danger"
-                        >
+                        <button type="submit" role="menuitem" class="dropdown-item danger">
                           <svg
                             aria-hidden="true"
                             xmlns="http://www.w3.org/2000/svg"

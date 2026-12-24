@@ -7,7 +7,10 @@ mock.module('../../src/config/database', () => ({
   db: testDb,
 }));
 
+import { existsSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { activityService } from '../../src/services/activity.service';
+import { attachmentService, ensureUploadDir } from '../../src/services/attachment.service';
 import { boardService } from '../../src/services/board.service';
 import { taskService } from '../../src/services/task.service';
 import { teamService } from '../../src/services/team.service';
@@ -518,6 +521,121 @@ describe('Extended Service Unit Tests', () => {
       ]);
       expect(entries[1]?.detail).toBe('high');
       expect(entries[1]?.userName).toBe('Ext User');
+    });
+  });
+
+  describe('Small-team data integrity regressions', () => {
+    test('teamService.transferOwnership promotes member and demotes previous owner to admin', async () => {
+      const team = await teamService.createTeam({ name: 'Transfer Team', ownerId: userId });
+      const memberId = createTestUser(testDb, {
+        id: 'transfer-target',
+        email: 'transfer-target@example.com',
+        displayName: 'Target Member',
+      });
+      const outsiderId = createTestUser(testDb, {
+        id: 'transfer-outsider',
+        email: 'transfer-outsider@example.com',
+        displayName: 'Outsider',
+      });
+      teamService.addMember(team.id, memberId, 'member');
+
+      expect(() => teamService.transferOwnership(team.id, userId, userId)).toThrow(/already/);
+      expect(() => teamService.transferOwnership(team.id, memberId, userId)).toThrow(/owner/);
+      expect(() => teamService.transferOwnership(team.id, userId, outsiderId)).toThrow(/member/);
+
+      teamService.transferOwnership(team.id, userId, memberId);
+      expect(teamService.getById(team.id).ownerId).toBe(memberId);
+      expect(teamService.getMemberRole(team.id, memberId)).toBe('owner');
+      expect(teamService.getMemberRole(team.id, userId)).toBe('admin');
+    });
+
+    test('updateTeam and updateBoard reject names that produce an empty slug', async () => {
+      const team = await teamService.createTeam({ name: 'Valid Team', ownerId: userId });
+      const board = await boardService.createBoard({ teamId: team.id, name: 'Valid Board' });
+
+      await expect(teamService.updateTeam(team.id, { name: '!!!' })).rejects.toThrow(
+        /letter or number/
+      );
+      await expect(boardService.updateBoard(board.id, { name: '???' })).rejects.toThrow(
+        /letter or number/
+      );
+    });
+
+    test('getBoardWithColumns maps camelCase column fields including wipLimit', async () => {
+      const team = await teamService.createTeam({ name: 'Cols Team', ownerId: userId });
+      const board = await boardService.createBoard({ teamId: team.id, name: 'Cols Board' });
+      const firstCol = boardService.getColumnsForBoard(board.id)[0];
+      if (!firstCol) throw new Error('Expected column');
+      await boardService.updateColumn(firstCol.id, { wipLimit: 6 });
+
+      const withCols = boardService.getBoardWithColumns(board.id);
+      const col = withCols.columns.find((c) => c.id === firstCol.id);
+      expect(col?.boardId).toBe(board.id);
+      expect(col?.wipLimit).toBe(6);
+      expect(col?.createdAt).toBeInstanceOf(Date);
+    });
+
+    test('getTasksForBoard returns boolean archived flags on every row', async () => {
+      const team = await teamService.createTeam({ name: 'Arch Flag Team', ownerId: userId });
+      const board = await boardService.createBoard({ teamId: team.id, name: 'Arch Flag Board' });
+      const colId = boardService.getColumnsForBoard(board.id)[0]?.id ?? '';
+      const active = await taskService.createTask({
+        columnId: colId,
+        title: 'Active',
+        createdBy: userId,
+      });
+      const archived = await taskService.createTask({
+        columnId: colId,
+        title: 'Hidden',
+        createdBy: userId,
+      });
+      taskService.archiveTask(archived.id);
+
+      const tasks = taskService.getTasksForBoard(board.id);
+      expect(tasks.find((t) => t.id === active.id)?.archived).toBe(false);
+      expect(tasks.find((t) => t.id === archived.id)?.archived).toBe(true);
+    });
+
+    test('cascade deletes unlink attachment files on disk and reconcileTempFiles removes stale tombstones', async () => {
+      const uploadDir = ensureUploadDir();
+      const makeTaskWithFile = async (teamName: string) => {
+        const team = await teamService.createTeam({ name: teamName, ownerId: userId });
+        const board = await boardService.createBoard({ teamId: team.id, name: 'Files Board' });
+        const colId = boardService.getColumnsForBoard(board.id)[0]?.id ?? '';
+        const task = await taskService.createTask({
+          columnId: colId,
+          title: 'File Task',
+          createdBy: userId,
+        });
+        const file = new File(['hello world'], 'note.txt', { type: 'text/plain' });
+        const att = await attachmentService.add(task.id, userId, file);
+        const path = join(uploadDir, att.storedName);
+        expect(existsSync(path)).toBe(true);
+        return { team, board, colId, task, path };
+      };
+
+      const a = await makeTaskWithFile('Del Task Files');
+      taskService.deleteTask(a.task.id);
+      expect(existsSync(a.path)).toBe(false);
+
+      const b = await makeTaskWithFile('Del Col Files');
+      boardService.deleteColumn(b.colId);
+      expect(existsSync(b.path)).toBe(false);
+
+      const c = await makeTaskWithFile('Del Board Files');
+      boardService.deleteBoard(c.board.id);
+      expect(existsSync(c.path)).toBe(false);
+
+      const d = await makeTaskWithFile('Del Team Files');
+      teamService.deleteTeam(d.team.id);
+      expect(existsSync(d.path)).toBe(false);
+
+      const stalePath = join(uploadDir, `stale-${Date.now()}.uploading`);
+      writeFileSync(stalePath, 'partial');
+      const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      utimesSync(stalePath, oldTime, oldTime);
+      expect(attachmentService.reconcileTempFiles()).toBeGreaterThanOrEqual(1);
+      expect(existsSync(stalePath)).toBe(false);
     });
   });
 });

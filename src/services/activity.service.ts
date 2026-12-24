@@ -12,14 +12,14 @@ export interface ActivityEntry {
 
 export class ActivityService {
   record(taskId: string, event: string, userId: string | null, detail?: string): void {
-    db.prepare(
-      'INSERT INTO task_activity (id, task_id, event, detail, user_id) VALUES (?, ?, ?, ?, ?)'
-    ).run(nanoid(), taskId, event, detail ?? null, userId);
+    db.query(
+      'INSERT INTO task_activity (id, task_id, event, detail, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(nanoid(), taskId, event, detail ?? null, userId, new Date().toISOString());
   }
 
   getForTask(taskId: string, limit = 15): ActivityEntry[] {
     const rows = db
-      .prepare(
+      .query(
         `SELECT a.id, a.task_id, a.event, a.detail, a.created_at, u.display_name AS user_name
          FROM task_activity a
          LEFT JOIN users u ON u.id = a.user_id
@@ -41,7 +41,9 @@ export class ActivityService {
       event: r.event,
       detail: r.detail,
       userName: r.user_name,
-      createdAt: new Date(r.created_at),
+      createdAt: new Date(
+        r.created_at.includes('T') ? r.created_at : `${r.created_at.replace(' ', 'T')}Z`
+      ),
     }));
   }
 }

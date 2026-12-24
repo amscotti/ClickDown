@@ -13,7 +13,8 @@ test.describe('API tokens (MCP)', () => {
 
     // Create a token via the profile UI
     await page.goto('/profile');
-    await expect(page.locator('h3', { hasText: 'API Tokens (MCP)' })).toBeVisible();
+    await expect(page.locator('h2', { hasText: 'AI Agents (MCP)' })).toBeVisible();
+    await expect(page.locator('h3', { hasText: 'OAuth 2.1' })).toBeVisible();
     await page.fill('input[name="name"]', 'e2e-agent');
     await page.click('button:has-text("Create Token")');
 
@@ -32,7 +33,9 @@ test.describe('API tokens (MCP)', () => {
     expect(cmd).toContain(token);
 
     // Setup guide exists for other clients
-    await expect(page.locator('summary', { hasText: 'Setup: connect Claude Code' })).toBeVisible();
+    await expect(
+      page.locator('summary', { hasText: 'Setup: connect with a static bearer token' })
+    ).toBeVisible();
 
     // The token appears in the list (prefix only)
     await expect(page.locator('td', { hasText: 'e2e-agent' })).toBeVisible();

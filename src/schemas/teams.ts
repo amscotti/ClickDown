@@ -15,8 +15,8 @@ export const createTeamSchema = z.object({
 export const updateTeamSchema = z.object({
   name: z.string().trim().min(2, nameMin).max(100).optional(),
   description: z.preprocess(
-    (v) => (v === '' ? undefined : v),
-    z.string().trim().max(500).optional()
+    (v) => (v === '' || v === null ? null : v === undefined ? undefined : v),
+    z.string().trim().max(500).nullable().optional()
   ),
 });
 
@@ -75,5 +75,5 @@ export const joinTeamSchema = z
 // ─── Member role change ──────────────────────────────────────────────────────
 
 export const roleChangeSchema = z.object({
-  role: z.enum(['admin', 'member'], { message: 'Invalid role' }),
+  role: z.enum(['admin', 'member', 'viewer'], { message: 'Invalid role' }),
 });

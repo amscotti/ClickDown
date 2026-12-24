@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { nanoid } from 'nanoid';
 import { db } from '../config/database';
@@ -36,7 +36,7 @@ export function attachmentPath(storedName: string): string {
 export class AttachmentService {
   listForTask(taskId: string): TaskAttachment[] {
     const rows = db
-      .prepare(
+      .query(
         `SELECT a.*, u.display_name as user_name
          FROM task_attachments a
          JOIN users u ON u.id = a.user_id
@@ -79,7 +79,7 @@ export class AttachmentService {
 
     const now = new Date().toISOString();
     try {
-      db.prepare(
+      db.query(
         `INSERT INTO task_attachments
          (id, task_id, user_id, filename, stored_name, mime_type, size_bytes, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -87,7 +87,7 @@ export class AttachmentService {
       try {
         renameSync(temporary, dest);
       } catch (error) {
-        db.prepare('DELETE FROM task_attachments WHERE id = ?').run(id);
+        db.query('DELETE FROM task_attachments WHERE id = ?').run(id);
         throw error;
       }
     } catch (error) {
@@ -112,7 +112,7 @@ export class AttachmentService {
   }
 
   getById(id: string): TaskAttachment | null {
-    const r = db.prepare('SELECT * FROM task_attachments WHERE id = ?').get(id) as
+    const r = db.query('SELECT * FROM task_attachments WHERE id = ?').get(id) as
       | {
           id: string;
           task_id: string;
@@ -148,7 +148,7 @@ export class AttachmentService {
       // Missing files should not prevent deleting stale metadata.
     }
     try {
-      db.prepare('DELETE FROM task_attachments WHERE id = ?').run(id);
+      db.query('DELETE FROM task_attachments WHERE id = ?').run(id);
     } catch (error) {
       try {
         renameSync(deletingPath, path);
@@ -162,6 +162,57 @@ export class AttachmentService {
     } catch {
       // Metadata is gone; a startup reconciliation can remove a stale tombstone.
     }
+  }
+
+  /** Collect stored filenames for the given task IDs and remove them from disk. */
+  getStoredNamesForTasks(taskIds: string[]): string[] {
+    if (taskIds.length === 0) return [];
+    const storedNames: string[] = [];
+    // Chunk in groups of 500 to stay safely below SQLite bind parameter limits.
+    for (let i = 0; i < taskIds.length; i += 500) {
+      const chunk = taskIds.slice(i, i + 500);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = db
+        .prepare(`SELECT stored_name FROM task_attachments WHERE task_id IN (${placeholders})`)
+        .all(...chunk) as Array<{ stored_name: string }>;
+      for (const r of rows) storedNames.push(r.stored_name);
+    }
+    return storedNames;
+  }
+
+  /** Best-effort unlink of stored attachment files (safe to call after DB cascade delete). */
+  unlinkStoredFiles(storedNames: string[]): void {
+    for (const name of storedNames) {
+      try {
+        unlinkSync(attachmentPath(name));
+      } catch {
+        // File may already be missing on disk.
+      }
+    }
+  }
+
+  /** Remove stale `.uploading`/`.deleting` tombstones left behind by crashes. */
+  reconcileTempFiles(maxAgeMs = 60 * 60 * 1000): number {
+    let removed = 0;
+    const now = Date.now();
+    try {
+      const dir = ensureUploadDir();
+      for (const entry of readdirSync(dir)) {
+        if (!entry.endsWith('.uploading') && !entry.endsWith('.deleting')) continue;
+        const fullPath = join(dir, entry);
+        try {
+          if (now - statSync(fullPath).mtimeMs > maxAgeMs) {
+            unlinkSync(fullPath);
+            removed++;
+          }
+        } catch {
+          // Ignore races during cleanup.
+        }
+      }
+    } catch {
+      // Upload dir inaccessible — readiness probe will report it.
+    }
+    return removed;
   }
 }
 

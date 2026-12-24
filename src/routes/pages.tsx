@@ -4,6 +4,7 @@ import { ProfilePage } from '../components/pages/profile';
 import { disconnectUserConnectionsExcept } from '../realtime/handlers';
 import { profileUpdateSchema } from '../schemas';
 import { boardService } from '../services/board.service';
+import { oauthService } from '../services/oauth.service';
 import { taskService } from '../services/task.service';
 import { teamService } from '../services/team.service';
 import { tokenService } from '../services/token.service';
@@ -61,10 +62,11 @@ export async function handlePageRoutes(
     if (user instanceof Response) return user;
 
     const tokens = tokenService.listForUser(user.id);
+    const oauthGrants = oauthService.listActiveGrantsForUser(user.id);
     const mcpUrl = `${externalOrigin(req)}/api/mcp`;
     const html = await (
       <Layout title="Profile Settings" user={user} scripts={['/js/forms.js']}>
-        <ProfilePage user={user} tokens={tokens} mcpUrl={mcpUrl} />
+        <ProfilePage user={user} tokens={tokens} oauthGrants={oauthGrants} mcpUrl={mcpUrl} />
       </Layout>
     );
     return new Response(html, {
@@ -80,15 +82,22 @@ export async function handlePageRoutes(
       return new Response('Too many attempts. Please try again later.', { status: 429 });
     }
 
+    const mcpUrl = `${externalOrigin(req)}/api/mcp`;
     try {
       const data = await parseFormData(req);
       const { token } = tokenService.create(user.id, data.name || '');
       const tokens = tokenService.listForUser(user.id);
-      const mcpUrl = `${externalOrigin(req)}/api/mcp`;
+      const oauthGrants = oauthService.listActiveGrantsForUser(user.id);
       // Re-render the profile page showing the new token exactly once.
       const html = await (
         <Layout title="Profile Settings" user={user} scripts={['/js/forms.js']}>
-          <ProfilePage user={user} tokens={tokens} newToken={token} mcpUrl={mcpUrl} />
+          <ProfilePage
+            user={user}
+            tokens={tokens}
+            oauthGrants={oauthGrants}
+            newToken={token}
+            mcpUrl={mcpUrl}
+          />
         </Layout>
       );
       return new Response(html, {
@@ -97,8 +106,38 @@ export async function handlePageRoutes(
     } catch (error) {
       logError('pages', error);
       const errorMessage = error instanceof Error ? error.message : 'Failed to create token';
-      return inlineErrorResponse(errorMessage);
+      const tokens = tokenService.listForUser(user.id);
+      const oauthGrants = oauthService.listActiveGrantsForUser(user.id);
+      const html = await (
+        <Layout title="Profile Settings" user={user} scripts={['/js/forms.js']}>
+          <ProfilePage
+            user={user}
+            tokens={tokens}
+            oauthGrants={oauthGrants}
+            mcpUrl={mcpUrl}
+            tokenError={errorMessage}
+          />
+        </Layout>
+      );
+      return new Response(html, {
+        status: 400,
+        headers: { 'Content-Type': 'text/html' },
+      });
     }
+  }
+
+  // Revoke OAuth grant (protected, POST)
+  if (url.pathname.match(/^\/profile\/oauth\/[^/]+\/revoke$/) && method === 'POST') {
+    const user = requireUser(req);
+    if (user instanceof Response) return user;
+    const grantId = url.pathname.split('/')[3] ?? '';
+    try {
+      oauthService.revokeGrantForUser(user.id, grantId);
+    } catch (error) {
+      logError('pages', error);
+      return new Response('Connection not found', { status: 404 });
+    }
+    return flashRedirect('/profile', 'success', 'AI agent connection revoked', req);
   }
 
   // Revoke API token (protected, POST)
@@ -140,7 +179,10 @@ export async function handlePageRoutes(
         },
         { currentSessionId }
       );
-      if (input.password) disconnectUserConnectionsExcept(user.id, currentSessionId);
+      if (input.password) {
+        disconnectUserConnectionsExcept(user.id, currentSessionId);
+        oauthService.revokeAllForUser(user.id);
+      }
 
       return flashRedirect('/profile', 'success', 'Profile updated successfully!', req);
     } catch (error) {
@@ -158,7 +200,7 @@ export async function handlePageRoutes(
       return new Response('Too many requests', { status: 429 });
     }
     const data = await parseFormData(req);
-    const text = data.text || data.description || '';
+    const text = (data.text || data.description || '').slice(0, 5000);
     return new Response(renderMarkdown(text), {
       headers: { 'Content-Type': 'text/html' },
     });

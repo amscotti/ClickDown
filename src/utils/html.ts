@@ -13,12 +13,7 @@ export function alpine(
  * so use this helper for hand-built HTML fragments.
  */
 export function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return Bun.escapeHTML(s);
 }
 
 /**
@@ -43,7 +38,7 @@ export function safeRedirectPath(path: string | null | undefined, fallback = '/d
  * Security headers for the fully local runtime asset policy with strict script-src 'self'.
  */
 export function securityHeaders(): Record<string, string> {
-  return {
+  const headers: Record<string, string> = {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -51,6 +46,28 @@ export function securityHeaders(): Record<string, string> {
     'Content-Security-Policy':
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
   };
+  if (process.env.APP_URL?.trim().startsWith('https://')) {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  }
+  return headers;
+}
+
+/**
+ * Pick high-contrast foreground text (#0f172a or #ffffff) for an arbitrary
+ * 6-digit hex background color (used for user-picked task label pills).
+ */
+export function contrastTextColor(hex: string): '#0f172a' | '#ffffff' {
+  const match = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(hex.trim());
+  if (!match) return '#ffffff';
+  const toLinear = (channel: string) => {
+    const v = Number.parseInt(channel, 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const r = toLinear(match[1] ?? '63');
+  const g = toLinear(match[2] ?? '66');
+  const b = toLinear(match[3] ?? 'f1');
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luminance > 0.4 ? '#0f172a' : '#ffffff';
 }
 
 /** Merge security headers onto an existing HeadersInit. */

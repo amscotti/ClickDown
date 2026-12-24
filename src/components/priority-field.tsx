@@ -11,16 +11,21 @@ const PRIORITY_LABELS: Record<TaskPriority, string> = {
 export function PriorityField({
   priority,
   taskId,
-}: PropsWithChildren<{ priority: TaskPriority; taskId: string }>) {
+  disabled = false,
+}: PropsWithChildren<{ priority: TaskPriority; taskId: string; disabled?: boolean }>) {
   return (
     <div class="task-detail-field">
-      <label for="taskPrioritySelect">Priority</label>
+      <div class="field-label-row">
+        <label for="taskPrioritySelect">Priority</label>
+        <span class={`priority-indicator priority-${priority}`} aria-hidden="true"></span>
+      </div>
       <select
         id="taskPrioritySelect"
         hx-patch={`/tasks/${taskId}/priority`}
         hx-target="closest .task-detail-field"
         hx-swap="outerHTML"
         name="priority"
+        disabled={disabled}
       >
         {TASK_PRIORITIES.map((p) => (
           <option safe value={p} selected={priority === p}>
@@ -28,7 +33,6 @@ export function PriorityField({
           </option>
         ))}
       </select>
-      <span class={`priority-indicator priority-${priority}`}></span>
     </div>
   );
 }

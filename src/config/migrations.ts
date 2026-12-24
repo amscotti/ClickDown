@@ -1,7 +1,7 @@
 import type Database from 'bun:sqlite';
-import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { EMBEDDED_MIGRATIONS } from './embedded-migrations';
 
 export interface MigrationResult {
   /** Migration files applied in this run. */
@@ -10,111 +10,108 @@ export interface MigrationResult {
   skipped: string[];
 }
 
-/** Newest migration filename, or null when the directory has no SQL files. */
-export function latestMigrationFile(
-  migrationsDir = join(process.cwd(), 'migrations')
-): string | null {
-  if (!existsSync(migrationsDir)) return null;
-  const files = readdirSync(migrationsDir)
-    .filter((f) => f.endsWith('.sql'))
-    .sort();
-  return files.at(-1) ?? null;
+function loadMigrationEntries(migrationsDir?: string): Array<{ name: string; sql: string }> {
+  const diskDir = migrationsDir ?? join(process.cwd(), 'migrations');
+  if (migrationsDir !== undefined || existsSync(diskDir)) {
+    if (!existsSync(diskDir)) return [];
+    return readdirSync(diskDir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort()
+      .map((name) => ({ name, sql: readFileSync(join(diskDir, name), 'utf-8') }));
+  }
+  return [...EMBEDDED_MIGRATIONS];
+}
+
+/** Newest migration filename, or null when no migrations are available. */
+export function latestMigrationFile(migrationsDir?: string): string | null {
+  const entries = loadMigrationEntries(migrationsDir);
+  return entries.at(-1)?.name ?? null;
 }
 
 /**
  * Apply pending SQL migrations to a database, tracking each one in a
  * `schema_migrations` table so the operation is idempotent and safe to re-run.
  *
- * Robustness properties:
- * - Re-running on a fully-migrated DB is a no-op (each file is recorded).
- * - Legacy untracked ALTER migrations are detected using explicit schema checks.
- * - Applied migration checksums prevent historical SQL from changing silently.
- * - Each migration runs in a transaction; a failure rolls it back cleanly.
- *
- * This is the single source of truth for the schema — the test suite runs the
- * exact same migration files against an in-memory DB, so a migration that the
- * application code requires can never silently go missing from tests.
+ * Reads from disk when `migrationsDir` is explicitly supplied or when
+ * `./migrations` exists in cwd (dev/repo checkout). Otherwise uses the
+ * embedded migrations compiled into the standalone binary.
  */
-export function runMigrations(
-  database: Database,
-  migrationsDir = join(process.cwd(), 'migrations')
-): MigrationResult {
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      name TEXT PRIMARY KEY,
-      checksum TEXT,
-      applied_at TEXT DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
+export function runMigrations(database: Database, migrationsDir?: string): MigrationResult {
+  const entries = loadMigrationEntries(migrationsDir);
+  const runAll = database.transaction(() => {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        name TEXT PRIMARY KEY,
+        checksum TEXT,
+        applied_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
 
-  const migrationColumns = database.prepare('PRAGMA table_info(schema_migrations)').all() as Array<{
-    name: string;
-  }>;
-  if (!migrationColumns.some((column) => column.name === 'checksum')) {
-    database.exec('ALTER TABLE schema_migrations ADD COLUMN checksum TEXT');
-  }
-
-  const tracked = new Map(
-    (
-      database.prepare('SELECT name, checksum FROM schema_migrations').all() as Array<{
-        name: string;
-        checksum: string | null;
-      }>
-    ).map((row) => [row.name, row.checksum])
-  );
-
-  const result: MigrationResult = { applied: [], skipped: [] };
-  if (!existsSync(migrationsDir)) return result;
-
-  const files = readdirSync(migrationsDir)
-    .filter((f) => f.endsWith('.sql'))
-    .sort();
-
-  for (const file of files) {
-    const sql = readFileSync(join(migrationsDir, file), 'utf-8');
-    const checksum = createHash('sha256').update(sql).digest('hex');
-    const trackedChecksum = tracked.get(file);
-    if (tracked.has(file)) {
-      if (trackedChecksum && trackedChecksum !== checksum) {
-        throw new Error(`Applied migration was modified: ${file}`);
-      }
-      if (!trackedChecksum) {
-        database
-          .prepare('UPDATE schema_migrations SET checksum = ? WHERE name = ?')
-          .run(checksum, file);
-      }
-      result.skipped.push(file);
-      continue;
+    const migrationColumns = database
+      .prepare('PRAGMA table_info(schema_migrations)')
+      .all() as Array<{ name: string }>;
+    if (!migrationColumns.some((column) => column.name === 'checksum')) {
+      database.exec('ALTER TABLE schema_migrations ADD COLUMN checksum TEXT');
     }
 
-    const legacyColumn =
-      file === '010_add_task_archived.sql'
-        ? { table: 'tasks', column: 'archived' }
-        : file === '014_add_team_invite_token.sql'
-          ? { table: 'teams', column: 'invite_token' }
-          : null;
-    if (legacyColumn) {
-      const columns = database.prepare(`PRAGMA table_info(${legacyColumn.table})`).all() as Array<{
-        name: string;
-      }>;
-      if (columns.some((column) => column.name === legacyColumn.column)) {
-        database
-          .prepare('INSERT INTO schema_migrations (name, checksum) VALUES (?, ?)')
-          .run(file, checksum);
-        result.skipped.push(file);
+    const tracked = new Map(
+      (
+        database.prepare('SELECT name, checksum FROM schema_migrations').all() as Array<{
+          name: string;
+          checksum: string | null;
+        }>
+      ).map((row) => [row.name, row.checksum])
+    );
+
+    const migrationResult: MigrationResult = { applied: [], skipped: [] };
+
+    for (const { name: file, sql } of entries) {
+      const checksum = new Bun.CryptoHasher('sha256').update(sql).digest('hex');
+      const trackedChecksum = tracked.get(file);
+      if (tracked.has(file)) {
+        if (trackedChecksum && trackedChecksum !== checksum) {
+          throw new Error(`Applied migration was modified: ${file}`);
+        }
+        if (!trackedChecksum) {
+          database
+            .prepare('UPDATE schema_migrations SET checksum = ? WHERE name = ?')
+            .run(checksum, file);
+        }
+        migrationResult.skipped.push(file);
         continue;
       }
-    }
 
-    const tx = database.transaction(() => {
+      const legacyColumn =
+        file === '010_add_task_archived.sql'
+          ? { table: 'tasks', column: 'archived' }
+          : file === '014_add_team_invite_token.sql'
+            ? { table: 'teams', column: 'invite_token' }
+            : null;
+      if (legacyColumn) {
+        const columns = database
+          .prepare(`PRAGMA table_info(${legacyColumn.table})`)
+          .all() as Array<{
+          name: string;
+        }>;
+        if (columns.some((column) => column.name === legacyColumn.column)) {
+          database
+            .prepare('INSERT INTO schema_migrations (name, checksum) VALUES (?, ?)')
+            .run(file, checksum);
+          migrationResult.skipped.push(file);
+          continue;
+        }
+      }
+
       database.exec(sql);
       database
         .prepare('INSERT INTO schema_migrations (name, checksum) VALUES (?, ?)')
         .run(file, checksum);
-    });
-    tx();
-    result.applied.push(file);
-  }
+      migrationResult.applied.push(file);
+    }
 
-  return result;
+    return migrationResult;
+  });
+
+  // Acquire the write lock immediately so concurrent startups serialize cleanly.
+  return runAll.immediate();
 }

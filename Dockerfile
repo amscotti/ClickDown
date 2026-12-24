@@ -1,5 +1,5 @@
 # ── Stage 1: Production-only dependencies ─────────────────────────────────────
-FROM oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e AS proddeps
+FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa AS proddeps
 
 WORKDIR /app
 
@@ -7,7 +7,7 @@ COPY package.json bun.lock* ./
 RUN bun install --frozen-lockfile --production
 
 # ── Stage 2: Production image ─────────────────────────────────────────────────
-FROM oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e AS runtime
+FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa AS runtime
 
 WORKDIR /app
 
@@ -29,6 +29,7 @@ VOLUME /app/data
 # Expose the default port
 ENV PORT=3000
 ENV DB_PATH=/app/data/clickdown.db
+ENV UPLOAD_DIR=/app/data/uploads
 # Enables strict CSRF/Origin checks (secure cookies require APP_URL=https or COOKIE_SECURE=true)
 ENV NODE_ENV=production
 EXPOSE 3000

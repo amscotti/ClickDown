@@ -34,14 +34,23 @@ export function LoginPage({ redirectTo = '/dashboard' }: { redirectTo?: string }
 
           <button type="submit" class="htmx-indicator-button">
             <span class="btn-text">Login</span>
-            <span class="htmx-indicator spinner" style="display: none;">
+            <span class="htmx-indicator spinner" aria-hidden="true">
               {' '}
               ⏳
             </span>
           </button>
 
           <small style="display: block; text-align: center; margin-top: 1rem;">
-            Don't have an account? <a href="/register">Register</a>
+            Don't have an account?{' '}
+            <a
+              href={
+                redirectTo && redirectTo !== '/dashboard'
+                  ? `/register?redirect=${encodeURIComponent(redirectTo)}`
+                  : '/register'
+              }
+            >
+              Register
+            </a>
           </small>
         </form>
       </div>
