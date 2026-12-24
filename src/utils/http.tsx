@@ -85,15 +85,44 @@ export function requireUser(req: Request): AuthUser | Response {
 
 export function requireUserOrLogin(req: Request): AuthUser | Response {
   const user = getSessionFromRequest(req);
-  if (!user) return new Response('', { status: 302, headers: { Location: '/login' } });
+  if (!user) {
+    const u = new URL(req.url);
+    const target = `${u.pathname}${u.search}`;
+    const location =
+      target && target !== '/' && target !== '/dashboard'
+        ? `/login?redirect=${encodeURIComponent(target)}`
+        : '/login';
+    return new Response('', { status: 302, headers: { Location: location } });
+  }
   return user;
 }
 
 // ─── Rate Limiting ───────────────────────────────────────────────────────────
 
+const requestPeerIps = new WeakMap<Request, string>();
+
+/** Record the socket peer IP for a request (called by handleRequest when Bun server is present). */
+export function setRequestPeerIp(req: Request, ip: string | undefined): void {
+  if (ip) requestPeerIps.set(req, ip);
+}
+
 export function clientIp(req: Request): string {
-  if (process.env.TRUST_PROXY !== 'true') return 'local';
-  return req.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() || 'local';
+  if (process.env.TRUST_PROXY === 'true') {
+    const xff = req.headers.get('X-Forwarded-For');
+    if (xff) {
+      // Take the rightmost non-empty hop appended by our controlled proxy
+      // (leftmost values can be spoofed by clients).
+      const hops = xff
+        .split(',')
+        .map((h) => h.trim())
+        .filter(Boolean);
+      const proxyHop = hops.at(-1);
+      if (proxyHop) return proxyHop;
+    }
+    const realIp = req.headers.get('X-Real-IP')?.trim();
+    if (realIp) return realIp;
+  }
+  return requestPeerIps.get(req) || 'local';
 }
 
 // ─── Display Helpers ─────────────────────────────────────────────────────────
@@ -127,17 +156,21 @@ export function formatDateDisplay(date: Date | null): string {
 
 export function serveAvatar(url: URL): Response {
   const seed = url.pathname.replace('/api/avatar/', '');
-  const displayName = url.searchParams.get('name') || seed;
-  const bgColor = ['#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#3b82f6'][
-    seed.charCodeAt(0) % 6
-  ];
+  const displayName = (url.searchParams.get('name') || seed || '?').trim();
+  const palette = ['#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#3b82f6'];
+  const code = seed.length > 0 ? seed.charCodeAt(0) : 0;
+  const bgColor = palette[Number.isFinite(code) ? Math.abs(code) % palette.length : 0] ?? '#6366f1';
 
-  const initials = displayName
-    .split(' ')
-    .map((n) => n[0])
-    .join('')
-    .toUpperCase()
+  const initials = Array.from(
+    displayName
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((word) => Array.from(word)[0] ?? '')
+      .join('')
+      .toUpperCase()
+  )
     .slice(0, 2)
+    .join('')
     .replace(/[<>&'"]/g, (ch) =>
       ch === '<'
         ? '&lt;'
@@ -152,13 +185,14 @@ export function serveAvatar(url: URL): Response {
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
         <rect fill="${bgColor}" width="100" height="100"/>
-        <text x="50" y="50" fill="white" text-anchor="middle" dy=".35em" font-size="40" font-family="Inter, system-ui, sans-serif" font-weight="600">${initials}</text>
+        <text x="50" y="50" fill="white" text-anchor="middle" dy=".35em" font-size="40" font-family="Inter, system-ui, sans-serif" font-weight="600">${initials || '?'}</text>
       </svg>`;
 
   return new Response(svg, {
     headers: {
       'Content-Type': 'image/svg+xml',
       'Cache-Control': 'public, max-age=86400',
+      'Content-Security-Policy': "default-src 'none'",
     },
   });
 }

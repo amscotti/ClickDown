@@ -48,9 +48,15 @@ describe('Password Utilities Unit Tests', () => {
     });
 
     test('should flag a password exceeding the max length', () => {
-      const result = validatePassword('A1'.repeat(70));
+      const result = validatePassword('A1!'.repeat(30));
       expect(result.valid).toBe(false);
-      expect(result.errors).toContain('Password must be less than 128 characters');
+      expect(result.errors).toContain('Password must be 72 bytes or fewer');
+    });
+
+    test('should flag a missing special character', () => {
+      const result = validatePassword('NoSpecial123');
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain('Password must contain at least one special character');
     });
 
     test('should flag a missing lowercase letter', () => {

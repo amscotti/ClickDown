@@ -1,7 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import { profileUpdateSchema } from '../../src/schemas/auth';
-import { joinTeamSchema, roleChangeSchema } from '../../src/schemas/teams';
+import { updateBoardSchema, updateColumnSchema } from '../../src/schemas/boards';
+import {
+  bulkDeleteSchema,
+  patchAssigneeSchema,
+  patchDescriptionSchema,
+  patchDueDateSchema,
+} from '../../src/schemas/tasks';
+import { joinTeamSchema, roleChangeSchema, updateTeamSchema } from '../../src/schemas/teams';
 import { validateBody } from '../../src/utils/validation';
 
 describe('joinTeamSchema', () => {
@@ -91,5 +98,52 @@ describe('profileUpdateSchema password rules', () => {
       displayName: 'New Name',
     });
     expect(result.success).toBe(true);
+  });
+});
+
+describe('nullable update/patch schemas (explicit field clearing)', () => {
+  test('patchAssigneeSchema maps "" and "none" to null, omitted to undefined', () => {
+    expect(patchAssigneeSchema.parse({ assigneeId: '' }).assigneeId).toBeNull();
+    expect(patchAssigneeSchema.parse({ assigneeId: 'none' }).assigneeId).toBeNull();
+    expect(patchAssigneeSchema.parse({}).assigneeId).toBeUndefined();
+    expect(patchAssigneeSchema.parse({ assigneeId: 'user-1' }).assigneeId).toBe('user-1');
+  });
+
+  test('patchDueDateSchema maps "" to null and omitted to undefined', () => {
+    expect(patchDueDateSchema.parse({ dueDate: '' }).dueDate).toBeNull();
+    expect(patchDueDateSchema.parse({}).dueDate).toBeUndefined();
+    expect(patchDueDateSchema.parse({ dueDate: '2026-12-31' }).dueDate).toBeInstanceOf(Date);
+  });
+
+  test('patchDescriptionSchema maps "" to null and omitted to undefined', () => {
+    expect(patchDescriptionSchema.parse({ description: '' }).description).toBeNull();
+    expect(patchDescriptionSchema.parse({}).description).toBeUndefined();
+    expect(patchDescriptionSchema.parse({ description: 'hi' }).description).toBe('hi');
+  });
+
+  test('updateBoardSchema maps "" description to null and omitted to undefined', () => {
+    expect(updateBoardSchema.parse({ description: '' }).description).toBeNull();
+    expect(updateBoardSchema.parse({}).description).toBeUndefined();
+  });
+
+  test('updateColumnSchema maps "" wipLimit and color to null and omitted to undefined', () => {
+    const cleared = updateColumnSchema.parse({ wipLimit: '', color: '' });
+    expect(cleared.wipLimit).toBeNull();
+    expect(cleared.color).toBeNull();
+    const omitted = updateColumnSchema.parse({});
+    expect(omitted.wipLimit).toBeUndefined();
+    expect(omitted.color).toBeUndefined();
+  });
+
+  test('updateTeamSchema maps "" description to null and omitted to undefined', () => {
+    expect(updateTeamSchema.parse({ description: '' }).description).toBeNull();
+    expect(updateTeamSchema.parse({}).description).toBeUndefined();
+  });
+
+  test('bulkDeleteSchema rejects more than 200 task IDs', () => {
+    const tooMany = Array.from({ length: 201 }, (_, i) => `t${i}`).join(',');
+    expect(bulkDeleteSchema.safeParse({ taskIds: tooMany }).success).toBe(false);
+    const ok = Array.from({ length: 200 }, (_, i) => `t${i}`).join(',');
+    expect(bulkDeleteSchema.safeParse({ taskIds: ok }).success).toBe(true);
   });
 });

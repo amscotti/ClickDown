@@ -11,12 +11,12 @@ test('capture MCP token UI', async ({ page }) => {
   await expect(page).toHaveURL('/dashboard');
 
   await page.goto('/profile');
-  await page.locator('summary', { hasText: 'Setup: connect Claude Code' }).click();
+  await page.locator('summary', { hasText: 'Setup: connect with a static bearer token' }).click();
   await page.fill('input[name="name"]', 'visual-agent');
   await page.click('button:has-text("Create Token")');
   await page.locator('#new-api-token').waitFor();
-  await page.locator('summary', { hasText: 'Setup: connect Claude Code' }).click();
+  await page.locator('summary', { hasText: 'Setup: connect with a static bearer token' }).click();
   await page
-    .locator('.card', { hasText: 'API Tokens (MCP)' })
+    .locator('.card', { hasText: 'AI Agents (MCP)' })
     .screenshot({ path: 'test-results/mcp-token-ui.png' });
 });

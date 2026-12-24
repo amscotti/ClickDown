@@ -13,9 +13,16 @@ function applyTheme(theme) {
   const sun = document.querySelector('.theme-icon-sun');
   if (moon) moon.style.display = theme === 'dark' ? 'none' : 'block';
   if (sun) sun.style.display = theme === 'dark' ? 'block' : 'none';
+  const toggle = document.getElementById('theme-toggle');
+  if (toggle) toggle.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
 }
 
-applyTheme(localStorage.getItem('theme') || 'light');
+const initialTheme = (() => {
+  const saved = localStorage.getItem('theme');
+  if (saved === 'dark' || saved === 'light') return saved;
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+})();
+applyTheme(initialTheme);
 
 // Toast notifications. Rendered with plain DOM (not Alpine) so they can be
 // placed inside an open <dialog> — modal dialogs live in the browser "top
@@ -25,13 +32,28 @@ function dismissToast(toast) {
   if (!toast || toast.dataset.dismissed) return;
   toast.dataset.dismissed = '1';
   toast.classList.add('toast-hide');
-  setTimeout(() => toast.remove(), 250);
+  setTimeout(() => {
+    const parent = toast.parentElement;
+    toast.remove();
+    if (parent?.classList.contains('dialog-toast-stack') && parent.childElementCount === 0) {
+      parent.remove();
+    }
+  }, 250);
 }
 
 window.showToast = ({ message, type = 'info', duration = 5000 } = {}) => {
   if (!message) return;
   const dialog = document.querySelector('dialog[open]');
-  const host = dialog || document.querySelector('.toast-container');
+  let host = document.querySelector('.toast-container');
+  if (dialog) {
+    let stack = dialog.querySelector('.dialog-toast-stack');
+    if (!stack) {
+      stack = document.createElement('div');
+      stack.className = 'dialog-toast-stack';
+      dialog.appendChild(stack);
+    }
+    host = stack;
+  }
   if (!host) return;
 
   const toast = document.createElement('div');
@@ -182,6 +204,17 @@ document.addEventListener('htmx:afterRequest', (event) => {
     }
   }
 
+  // Reset modal sub-forms (comment, label, attachment) after a successful HTMX submission.
+  if (
+    event.detail?.successful &&
+    status >= 200 &&
+    status < 300 &&
+    elt instanceof HTMLFormElement &&
+    elt.hasAttribute('data-reset-on-success')
+  ) {
+    elt.reset();
+  }
+
   // Check for HX-Trigger header (JSON format)
   const triggerHeader = event.detail.xhr.getResponseHeader('HX-Trigger');
   if (triggerHeader) {
@@ -218,9 +251,13 @@ document.addEventListener('htmx:afterRequest', (event) => {
   }
 });
 
-// Enable HTMX to swap elements on 400 Bad Request error responses (used for validation error returns)
+// Enable HTMX to swap elements on 400 Bad Request (and explicit X-Swap-Error 403s).
 document.addEventListener('htmx:beforeOnLoad', (event) => {
-  if (event.detail.xhr.status === 400) {
+  const xhr = event.detail.xhr;
+  if (
+    xhr.status === 400 ||
+    (xhr.status === 403 && xhr.getResponseHeader('X-Swap-Error') === 'true')
+  ) {
     event.detail.shouldSwap = true;
     event.detail.isError = false;
   }
@@ -253,25 +290,51 @@ document.addEventListener('htmx:responseError', (event) => {
 // first input inside new modals, traps Tab within the dialog, and restores
 // focus when the modal closes.
 let previouslyFocused = null;
+let previouslyFocusedTaskId = null;
 
-// Reinitialize Alpine on any HTMX-swapped content (modals, WS OOB swaps, column refreshes).
-document.addEventListener('htmx:afterSettle', (event) => {
-  if (window.Alpine && typeof window.Alpine.initTree === 'function') {
-    window.Alpine.initTree(event.detail.target);
-  } else if (window.Alpine && typeof window.Alpine.process === 'function') {
-    window.Alpine.process(event.detail.target);
+// Progressive enhancement: format ISO timestamps in the viewer's local timezone.
+function formatLocalTimes(root = document) {
+  const els = root.querySelectorAll?.('time[data-local-time]') ?? [];
+  for (const el of els) {
+    const dt = el.getAttribute('datetime');
+    if (!dt) continue;
+    const date = new Date(dt);
+    if (Number.isNaN(date.getTime())) continue;
+    const mode = el.getAttribute('data-local-time');
+    if (mode === 'date') {
+      el.textContent = date.toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+    } else if (mode === 'datetime') {
+      el.textContent = date.toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+    }
   }
-});
+}
 
-// Auto-focus first input and initialize Alpine immediately when a modal is swapped in.
+document.addEventListener('DOMContentLoaded', () => formatLocalTimes(document));
+
+// Auto-focus first input, initialize Alpine, and format local timestamps on HTMX swaps.
 document.addEventListener('htmx:afterSwap', (event) => {
+  formatLocalTimes(event.detail.target);
   if (window.Alpine && typeof window.Alpine.initTree === 'function') {
     window.Alpine.initTree(event.detail.target);
   }
   const dialog =
     event.detail.target.querySelector?.('dialog') || event.detail.target.closest?.('dialog');
   if (dialog) {
-    if (!previouslyFocused) previouslyFocused = document.activeElement;
+    if (!previouslyFocused) {
+      previouslyFocused = document.activeElement;
+      const card = document.activeElement?.closest?.('[data-task-id]');
+      previouslyFocusedTaskId = card instanceof HTMLElement ? card.dataset.taskId || null : null;
+    }
     if (typeof htmx !== 'undefined') htmx.process(dialog);
     if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal();
     // showModal() automatically focuses the header Close button if it's first in DOM order;
@@ -292,14 +355,26 @@ document.addEventListener('htmx:afterSwap', (event) => {
 });
 
 // Single observer for dialog removals. Handles both:
-// 1. Restoring focus to the element focused before a modal opened.
+// 1. Restoring focus to the element focused before a modal opened (survives card re-renders).
 // 2. Flushing a remote board refresh that was queued while a dialog was open
 //    (board pages set body.dataset.boardRefreshPending; see board-refresh).
 const dialogObserver = new MutationObserver(() => {
   if (document.querySelector('dialog[open]')) return;
-  if (previouslyFocused) {
-    previouslyFocused.focus();
+  if (previouslyFocused || previouslyFocusedTaskId) {
+    if (
+      previouslyFocused &&
+      previouslyFocused.isConnected &&
+      previouslyFocused instanceof HTMLElement
+    ) {
+      previouslyFocused.focus();
+    } else if (previouslyFocusedTaskId) {
+      const replacement = document.querySelector(
+        `.task-card[data-task-id="${previouslyFocusedTaskId}"]`
+      );
+      if (replacement instanceof HTMLElement) replacement.focus();
+    }
     previouslyFocused = null;
+    previouslyFocusedTaskId = null;
   }
   if (document.body.dataset.boardRefreshPending) {
     delete document.body.dataset.boardRefreshPending;
@@ -310,14 +385,16 @@ const dialogObserver = new MutationObserver(() => {
 });
 dialogObserver.observe(document.body, { childList: true, subtree: true });
 
-// Tab trap inside open dialogs.
+// Tab trap inside open dialogs (only visible, enabled, non-hidden elements).
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab') return;
   const dialog = document.querySelector('dialog[open]');
   if (!dialog) return;
-  const focusable = dialog.querySelectorAll(
-    'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-  );
+  const focusable = Array.from(
+    dialog.querySelectorAll(
+      'button:not(:disabled), [href], input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el instanceof HTMLElement && el.offsetParent !== null);
   if (focusable.length === 0) return;
   const first = focusable[0];
   const last = focusable[focusable.length - 1];
@@ -398,6 +475,7 @@ document.addEventListener('keydown', (event) => {
   }
 
   if (typing || hasModifier) return;
+  if (document.querySelector('dialog[open]')) return;
 
   if (event.key === '/') {
     const search = document.querySelector('.board-search');
@@ -410,6 +488,12 @@ document.addEventListener('keydown', (event) => {
     if (addTaskBtn) {
       event.preventDefault();
       addTaskBtn.click();
+    }
+  } else if (event.key === '?') {
+    const shortcutsBtn = document.getElementById('shortcuts-help-btn');
+    if (shortcutsBtn) {
+      event.preventDefault();
+      shortcutsBtn.click();
     }
   }
 });
@@ -460,6 +544,21 @@ document.addEventListener('click', (event) => {
     return;
   }
 
+  if (target.closest('[data-action="clear-due-date"]')) {
+    const input = document.getElementById('taskDueDateInput');
+    if (input instanceof HTMLInputElement && input.value !== '') {
+      input.value = '';
+      if (typeof htmx !== 'undefined') htmx.trigger(input, 'change');
+    }
+    return;
+  }
+
+  if (target.closest('#shortcuts-help-btn')) {
+    const dlg = document.getElementById('shortcuts-dialog');
+    if (dlg instanceof HTMLDialogElement && !dlg.open) dlg.showModal();
+    return;
+  }
+
   const selectInput = target.closest('[data-select-on-click]');
   if (selectInput instanceof HTMLInputElement) {
     selectInput.select();
@@ -494,6 +593,9 @@ document.addEventListener('change', (event) => {
   const target = event.target;
   if (target instanceof HTMLInputElement && target.hasAttribute('data-submit-on-change')) {
     target.form?.requestSubmit();
+  }
+  if (target instanceof HTMLSelectElement && target.hasAttribute('data-navigate-on-change')) {
+    if (target.value) window.location.assign(target.value);
   }
 });
 

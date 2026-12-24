@@ -71,12 +71,17 @@ test.describe('Board hardening regressions', () => {
     await dragColumnOnto(page, doneId, backlogId);
     await reorderResponse;
 
-    await expect(page.locator('.kanban-column').nth(0).locator('h3')).toContainText('Done', {
-      timeout: 10000,
-    });
+    await expect(page.locator('.kanban-column').nth(0).locator('.column-title')).toContainText(
+      'Done',
+      {
+        timeout: 10000,
+      }
+    );
 
     await page.reload();
-    await expect(page.locator('.kanban-column').nth(0).locator('h3')).toContainText('Done');
+    await expect(page.locator('.kanban-column').nth(0).locator('.column-title')).toContainText(
+      'Done'
+    );
     expect(pageErrors).toEqual([]);
   });
 
@@ -158,7 +163,7 @@ test.describe('Board hardening regressions', () => {
     await expect(comment).toBeVisible({ timeout: 10000 });
 
     page.once('dialog', (dialog) => dialog.accept());
-    await comment.locator('button:has-text("Delete")').click();
+    await comment.locator('.comment-delete').click();
     await expect(comment).toHaveCount(0, { timeout: 10000 });
   });
 

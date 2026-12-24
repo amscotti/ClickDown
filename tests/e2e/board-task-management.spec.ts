@@ -183,7 +183,7 @@ test.describe('ClickDown Comprehensive E2E Board and Task Management Lifecycle',
     columns = page.locator('.kanban-column');
     await expect(columns).toHaveCount(5);
     const customCol = columns.nth(4);
-    await expect(customCol.locator('h3')).toContainText('QA backlog');
+    await expect(customCol.locator('.column-title')).toContainText('QA backlog');
     await expect(customCol.locator('.wip-limit')).toContainText('2');
 
     // Edit Custom Column
@@ -194,7 +194,7 @@ test.describe('ClickDown Comprehensive E2E Board and Task Management Lifecycle',
     await page.fill('#columnWipLimit', '3');
     await page.click('button[type="submit"]:has-text("Save Changes")');
     await expect(editColModal).not.toBeVisible();
-    await expect(customCol.locator('h3')).toContainText('Ready for QA');
+    await expect(customCol.locator('.column-title')).toContainText('Ready for QA');
     await expect(customCol.locator('.wip-limit')).toContainText('3');
 
     // 5. Create Three Tasks in "To Do" column (index 1)

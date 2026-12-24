@@ -194,7 +194,7 @@ test.describe('ClickDown E2E Team Collaboration', () => {
     // Visit the public invite link directly — should show the join confirmation page
     await page.goto(invitePath);
     await expect(page.locator('.join-team-card')).toBeVisible();
-    await expect(page.locator('.join-team-card h2')).toContainText(teamName);
+    await expect(page.locator('.join-team-card h1')).toContainText(teamName);
 
     // Confirm joining
     await page.click('button[type="submit"]:has-text("Join Team")');

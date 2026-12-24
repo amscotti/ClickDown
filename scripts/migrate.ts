@@ -10,3 +10,4 @@ if (applied.length === 0) {
   for (const name of applied) console.log(`  Applied: ${name}`);
 }
 console.log(`Migrations complete! (${applied.length} applied, ${skipped.length} skipped)`);
+db.close();

@@ -9,7 +9,7 @@ export function TeamJoinPage({ team, inviteToken }: { team: TeamJoinTeam; invite
     <div class="join-team-container">
       <article class="join-team-card">
         <header>
-          <h2 safe>Join {team.name}?</h2>
+          <h1 safe>Join {team.name}?</h1>
         </header>
 
         <div class="team-details">
@@ -21,7 +21,7 @@ export function TeamJoinPage({ team, inviteToken }: { team: TeamJoinTeam; invite
         <form method="POST" action={`/teams/${team.slug}/join`}>
           <input type="hidden" name="inviteToken" value={inviteToken} />
           <button type="submit">Join Team</button>
-          <a href="/" class="button secondary">
+          <a href="/" class="outline secondary board-btn">
             Cancel
           </a>
         </form>

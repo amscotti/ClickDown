@@ -1,13 +1,16 @@
+import { db } from '../config/database';
 import type { AuthUser } from '../middleware/auth';
+import { TASK_PRIORITIES, type TaskPriority } from '../models/task.model';
 import { realtime } from '../realtime/realtime';
 import { activityService } from '../services/activity.service';
 import { attachmentService } from '../services/attachment.service';
 import { boardService } from '../services/board.service';
 import { commentService } from '../services/comment.service';
 import { labelService } from '../services/label.service';
+import { getLinkHost, linkService } from '../services/link.service';
 import { taskService } from '../services/task.service';
 import { teamService } from '../services/team.service';
-import { AppError, NotFoundError, PermissionError } from '../utils/errors';
+import { AppError, PermissionError, ValidationError } from '../utils/errors';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -36,7 +39,7 @@ function ok(data: unknown): McpToolResult {
 }
 
 function toolError(error: unknown): McpToolResult {
-  const message = error instanceof Error ? error.message : 'Internal error';
+  const message = error instanceof AppError ? error.message : 'Internal error';
   return { content: [{ type: 'text', text: `Error: ${message}` }], isError: true };
 }
 
@@ -66,6 +69,15 @@ function requireBoardAccess(teamSlug: string, boardSlug: string, user: AuthUser)
   return { team, board };
 }
 
+/** Resolve team + board by slugs and assert edit access (not a viewer). */
+function requireBoardEditAccess(teamSlug: string, boardSlug: string, user: AuthUser) {
+  const ctx = requireBoardAccess(teamSlug, boardSlug, user);
+  if (!teamService.canEditTasks(ctx.team.id, user.id)) {
+    throw new PermissionError('Viewers have read-only access to this team');
+  }
+  return ctx;
+}
+
 /** Resolve a task by ID and assert the user is a member of its team. */
 function requireTaskAccess(taskId: string, user: AuthUser) {
   const task = taskService.getByIdWithDetails(taskId);
@@ -75,8 +87,35 @@ function requireTaskAccess(taskId: string, user: AuthUser) {
   return task;
 }
 
-function broadcastForTask(task: { columnBoardId?: string }, userId?: string): void {
-  if (task.columnBoardId) realtime.broadcastRefresh(task.columnBoardId, userId);
+/** Resolve a task by ID and assert edit access (not a viewer). */
+function requireTaskEditAccess(taskId: string, user: AuthUser) {
+  const task = requireTaskAccess(taskId, user);
+  if (!task.columnTeamId || !teamService.canEditTasks(task.columnTeamId, user.id)) {
+    throw new PermissionError('Viewers have read-only access to this team');
+  }
+  return task;
+}
+
+function broadcastForTask(task: { columnBoardId?: string }): void {
+  // Omit triggeredBy so the token/OAuth owner's open browser tab refreshes live
+  // when their AI agent mutates a board.
+  if (task.columnBoardId) realtime.broadcastRefresh(task.columnBoardId);
+}
+
+function parsePriority(raw: unknown): TaskPriority | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !TASK_PRIORITIES.includes(raw as TaskPriority)) {
+    throw new ValidationError(`Invalid priority. Must be one of: ${TASK_PRIORITIES.join(', ')}`);
+  }
+  return raw as TaskPriority;
+}
+
+function parseDueDate(raw: unknown): Date | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  if (typeof raw !== 'string') throw new ValidationError('dueDate must be an ISO date string');
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) throw new ValidationError('Invalid dueDate');
+  return d;
 }
 
 // ─── Tool definitions (MCP schema) ───────────────────────────────────────────
@@ -87,6 +126,18 @@ export const MCP_TOOLS: McpToolDef[] = [
     description:
       'List all teams the authenticated user belongs to. Returns team slugs needed by list_boards.',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'list_team_members',
+    description:
+      'List members of a team with user IDs, display names, and roles (for assigning tasks).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamSlug: { type: 'string', description: 'Team slug (from list_teams)' },
+      },
+      required: ['teamSlug'],
+    },
   },
   {
     name: 'list_boards',
@@ -258,6 +309,32 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: 'add_task_link',
+    description:
+      'Attach a validated http/https URL (PR, design doc, Figma, etc.) to a task for easy reference.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task ID' },
+        url: { type: 'string', description: 'Full http:// or https:// URL (max 2048 chars)' },
+        title: { type: 'string', description: 'Optional display label (max 120 chars)' },
+      },
+      required: ['taskId', 'url'],
+    },
+  },
+  {
+    name: 'remove_task_link',
+    description: 'Remove an external link from a task.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task ID' },
+        linkId: { type: 'string', description: 'Link ID (from get_task)' },
+      },
+      required: ['taskId', 'linkId'],
+    },
+  },
+  {
     name: 'search_tasks',
     description:
       'Search task titles and descriptions across all boards the user can access. Returns matching tasks with board/team context.',
@@ -294,6 +371,20 @@ async function callTool(
           name: t.name,
           description: t.description,
           memberCount: t.memberCount,
+        })),
+      });
+    }
+
+    case 'list_team_members': {
+      const team = requireTeamAccess(str(args, 'teamSlug') ?? '', user);
+      const members = teamService.getTeamMembers(team.id);
+      return ok({
+        team: { slug: team.slug, name: team.name },
+        members: members.map((m) => ({
+          id: m.user.id,
+          name: m.user.displayName,
+          email: m.user.email,
+          role: m.role,
         })),
       });
     }
@@ -387,6 +478,7 @@ async function callTool(
       const comments = commentService.listForTask(task.id);
       const labels = labelService.listForTask(task.id);
       const attachments = attachmentService.listForTask(task.id);
+      const links = linkService.listForTask(task.id);
       const column = boardService.getColumnById(task.columnId);
       // getByIdWithDetails only carries board/team IDs — resolve display data.
       const board = boardService.getById(column.boardId);
@@ -425,78 +517,140 @@ async function callTool(
           id: a.id,
           filename: a.filename,
           sizeBytes: a.sizeBytes,
-          url: `/attachments/${a.id}`,
+          url: `/attachments/${a.id}/download`,
+        })),
+        links: links.map((l) => ({
+          id: l.id,
+          url: l.url,
+          title: l.title,
+          createdAt: l.createdAt.toISOString(),
         })),
       });
     }
 
     case 'create_task': {
-      const { board } = requireBoardAccess(
+      const { board } = requireBoardEditAccess(
         str(args, 'teamSlug') ?? '',
         str(args, 'boardSlug') ?? '',
         user
       );
       const title = str(args, 'title');
-      if (!title) throw new NotFoundError('title is required');
+      if (!title || title.length < 2 || title.length > 200) {
+        throw new ValidationError('title is required (2–200 characters)');
+      }
+
+      const description = args.description === undefined ? undefined : String(args.description);
+      if (description !== undefined && description.length > 5000) {
+        throw new ValidationError('description must be 5000 characters or fewer');
+      }
+      const priority = parsePriority(args.priority);
+      const dueDate = parseDueDate(args.dueDate);
 
       let columnId = str(args, 'columnId');
       if (!columnId) {
         const columns = boardService.getColumnsForBoard(board.id);
         const first = columns.sort((a, b) => a.position - b.position)[0];
-        if (!first) throw new NotFoundError('Board has no columns');
+        if (!first) throw new ValidationError('Board has no columns');
         columnId = first.id;
+      } else {
+        const targetCol = boardService.getColumnById(columnId);
+        if (targetCol.boardId !== board.id) {
+          throw new PermissionError('Column does not belong to this board');
+        }
       }
       const assignToMe = bool(args, 'assignToMe') ?? false;
 
       const task = await taskService.createTask({
         columnId,
         title,
-        description: str(args, 'description'),
-        priority: str(args, 'priority') as 'low' | 'medium' | 'high' | 'urgent' | undefined,
-        dueDate: str(args, 'dueDate'),
+        description,
+        priority,
+        dueDate,
         assigneeId: assignToMe ? user.id : undefined,
         createdBy: user.id,
       });
       activityService.record(task.id, 'created this task (via MCP)', user.id);
-      realtime.broadcastRefresh(board.id, user.id);
+      realtime.broadcastRefresh(board.id);
       return ok({ created: true, task: { id: task.id, title: task.title, columnId } });
     }
 
     case 'update_task': {
-      const task = requireTaskAccess(str(args, 'taskId') ?? '', user);
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
       const updates: Record<string, unknown> = {};
-      if (str(args, 'title') !== undefined) updates.title = str(args, 'title');
-      if (args.description !== undefined) updates.description = args.description;
-      if (str(args, 'priority') !== undefined) updates.priority = str(args, 'priority');
+      if (args.title !== undefined) {
+        const title = str(args, 'title');
+        if (!title || title.length < 2 || title.length > 200) {
+          throw new ValidationError('title must be 2–200 characters');
+        }
+        updates.title = title;
+      }
+      if (args.description !== undefined) {
+        if (args.description !== null && typeof args.description !== 'string') {
+          throw new ValidationError('description must be a string or null');
+        }
+        if (typeof args.description === 'string' && args.description.length > 5000) {
+          throw new ValidationError('description must be 5000 characters or fewer');
+        }
+        updates.description = args.description === '' ? null : args.description;
+      }
+      if (args.priority !== undefined) {
+        updates.priority = parsePriority(args.priority);
+      }
       if (args.assigneeId !== undefined) {
-        updates.assigneeId = args.assigneeId === '' ? null : str(args, 'assigneeId');
+        if (args.assigneeId === '' || args.assigneeId === null) {
+          updates.assigneeId = null;
+        } else {
+          const assigneeId = str(args, 'assigneeId');
+          if (!assigneeId) throw new ValidationError('assigneeId must be a string');
+          if (!task.columnTeamId || !teamService.isTeamMember(task.columnTeamId, assigneeId)) {
+            throw new PermissionError('Assignee must be a member of this team');
+          }
+          updates.assigneeId = assigneeId;
+        }
       }
       if (args.dueDate !== undefined) {
-        updates.dueDate = args.dueDate === '' ? null : str(args, 'dueDate');
+        if (args.dueDate === '' || args.dueDate === null) {
+          updates.dueDate = null;
+        } else {
+          updates.dueDate = parseDueDate(args.dueDate);
+        }
       }
       if (Object.keys(updates).length === 0) {
-        throw new NotFoundError('No fields to update');
+        throw new ValidationError('No fields to update');
       }
       const updated = await taskService.updateTask(
         task.id,
         updates as Parameters<typeof taskService.updateTask>[1]
       );
       activityService.record(task.id, 'updated this task (via MCP)', user.id);
-      broadcastForTask(task, user.id);
+      broadcastForTask(task);
       return ok({ updated: true, task: { id: updated.id, title: updated.title } });
     }
 
     case 'move_task': {
-      const task = requireTaskAccess(str(args, 'taskId') ?? '', user);
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
       const columnId = str(args, 'columnId') ?? '';
+      if (!columnId) throw new ValidationError('columnId is required');
       const column = boardService.getColumnById(columnId);
-      const position =
-        typeof args.position === 'number'
-          ? args.position
-          : taskService.getTasksForColumn(columnId, true).length;
+      if (column.boardId !== task.columnBoardId) {
+        throw new PermissionError('Target column does not belong to this board');
+      }
+      let position: number;
+      if (args.position !== undefined) {
+        if (
+          typeof args.position !== 'number' ||
+          !Number.isInteger(args.position) ||
+          args.position < 0
+        ) {
+          throw new ValidationError('position must be a non-negative integer');
+        }
+        position = args.position;
+      } else {
+        position = taskService.getTasksForColumn(columnId, true).length;
+      }
       const moved = await taskService.moveTask(task.id, { columnId, position });
       activityService.record(task.id, `moved to column "${column.name}" (via MCP)`, user.id);
-      broadcastForTask(task, user.id);
+      broadcastForTask(task);
       return ok({
         moved: true,
         task: { id: moved.id, columnId, position, columnName: column.name },
@@ -504,7 +658,7 @@ async function callTool(
     }
 
     case 'archive_task': {
-      const task = requireTaskAccess(str(args, 'taskId') ?? '', user);
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
       const archived = bool(args, 'archived') ?? true;
       if (archived) {
         taskService.archiveTask(task.id);
@@ -513,27 +667,33 @@ async function callTool(
         taskService.unarchiveTask(task.id);
         activityService.record(task.id, 'unarchived this task (via MCP)', user.id);
       }
-      broadcastForTask(task, user.id);
+      broadcastForTask(task);
       return ok({ taskId: task.id, archived });
     }
 
     case 'delete_task': {
-      const task = requireTaskAccess(str(args, 'taskId') ?? '', user);
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
+      if (
+        !task.columnTeamId ||
+        (!teamService.isTeamAdmin(task.columnTeamId, user.id) && task.createdBy !== user.id)
+      ) {
+        throw new PermissionError('Only the task creator or a team admin can delete this task');
+      }
       taskService.deleteTask(task.id);
       // No activity record: the task (and its activity FK target) is gone.
-      broadcastForTask(task, user.id);
+      broadcastForTask(task);
       return ok({ deleted: true, taskId: task.id });
     }
 
     case 'add_comment': {
-      const task = requireTaskAccess(str(args, 'taskId') ?? '', user);
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
       const body = str(args, 'body');
       if (!body || body.length > 2000) {
-        throw new NotFoundError('Comment body required (max 2000 chars)');
+        throw new ValidationError('Comment body required (max 2000 chars)');
       }
       const comment = commentService.add(task.id, user.id, body);
       activityService.record(task.id, 'commented (via MCP)', user.id);
-      broadcastForTask(task, user.id);
+      broadcastForTask(task);
       return ok({
         comment: {
           id: comment.id,
@@ -545,21 +705,23 @@ async function callTool(
     }
 
     case 'add_checklist_item': {
-      const task = requireTaskAccess(str(args, 'taskId') ?? '', user);
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
       const text = str(args, 'text');
-      if (!text) throw new NotFoundError('Checklist item text required');
+      if (!text || text.length > 500) {
+        throw new ValidationError('Checklist item text required (max 500 chars)');
+      }
       const item = taskService.addChecklistItem(task.id, text);
       activityService.record(task.id, 'added checklist item (via MCP)', user.id);
-      broadcastForTask(task, user.id);
+      broadcastForTask(task);
       return ok({ added: true, item: { id: item.id, text: item.text, completed: false } });
     }
 
     case 'toggle_checklist_item': {
-      const task = requireTaskAccess(str(args, 'taskId') ?? '', user);
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
       const itemId = str(args, 'itemId') ?? '';
       taskService.toggleChecklistItem(task.id, itemId);
       activityService.record(task.id, 'toggled checklist item (via MCP)', user.id);
-      broadcastForTask(task, user.id);
+      broadcastForTask(task);
       const items = taskService.getChecklist(task.id);
       const item = items.find((i) => i.id === itemId);
       return ok({
@@ -569,41 +731,110 @@ async function callTool(
     }
 
     case 'delete_checklist_item': {
-      const task = requireTaskAccess(str(args, 'taskId') ?? '', user);
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
       const itemId = str(args, 'itemId') ?? '';
       taskService.deleteChecklistItem(task.id, itemId);
       activityService.record(task.id, 'deleted checklist item (via MCP)', user.id);
-      broadcastForTask(task, user.id);
+      broadcastForTask(task);
       return ok({ deleted: true, itemId });
+    }
+
+    case 'add_task_link': {
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
+      const url = str(args, 'url') ?? '';
+      const title = args.title === undefined ? undefined : String(args.title);
+      const link = linkService.add(task.id, user.id, url, title);
+      activityService.record(
+        task.id,
+        'added a link (via MCP)',
+        user.id,
+        link.title || getLinkHost(link.url)
+      );
+      broadcastForTask(task);
+      return ok({
+        added: true,
+        link: {
+          id: link.id,
+          url: link.url,
+          title: link.title,
+          createdAt: link.createdAt.toISOString(),
+        },
+      });
+    }
+
+    case 'remove_task_link': {
+      const task = requireTaskEditAccess(str(args, 'taskId') ?? '', user);
+      const linkId = str(args, 'linkId') ?? '';
+      if (!linkId) throw new ValidationError('linkId is required');
+      const link = linkService.getById(linkId);
+      if (!link || link.taskId !== task.id) {
+        throw new ValidationError('Link not found on this task');
+      }
+      if (
+        !task.columnTeamId ||
+        (!teamService.isTeamAdmin(task.columnTeamId, user.id) && link.createdBy !== user.id)
+      ) {
+        throw new PermissionError('Only the link creator or a team admin can remove this link');
+      }
+      linkService.delete(link.id);
+      activityService.record(
+        task.id,
+        'removed a link (via MCP)',
+        user.id,
+        link.title || getLinkHost(link.url)
+      );
+      broadcastForTask(task);
+      return ok({ removed: true, linkId: link.id });
     }
 
     case 'search_tasks': {
       const query = (str(args, 'query') ?? '').toLowerCase();
-      if (!query) throw new NotFoundError('query is required');
+      if (!query) throw new ValidationError('query is required');
       const teamFilter = str(args, 'teamSlug');
+      const like = `%${query}%`;
 
-      const teams = teamService.getTeamsForUser(user.id);
-      const matches: Array<Record<string, unknown>> = [];
-      for (const team of teams) {
-        if (teamFilter && team.slug !== teamFilter) continue;
-        for (const board of boardService.getBoardsForTeam(team.id)) {
-          for (const t of taskService.getTasksForBoard(board.id)) {
-            if (t.archived) continue;
-            const haystack = `${t.title}\n${t.description ?? ''}`.toLowerCase();
-            if (!haystack.includes(query)) continue;
-            matches.push({
-              id: t.id,
-              title: t.title,
-              description: t.description,
-              priority: t.priority,
-              dueDate: t.dueDate ? t.dueDate.toISOString().slice(0, 10) : null,
-              assignee: t.assigneeId ? { id: t.assigneeId, name: t.assigneeName } : null,
-              board: { slug: board.slug, name: board.name },
-              team: { slug: team.slug, name: team.name },
-            });
-          }
-        }
-      }
+      const rows = db
+        .prepare(
+          `SELECT t.id, t.title, t.description, t.priority, t.due_date,
+                  t.assignee_id, u.display_name as assignee_name,
+                  b.slug as board_slug, b.name as board_name,
+                  tm_info.slug as team_slug, tm_info.name as team_name
+           FROM tasks t
+           JOIN columns c ON c.id = t.column_id
+           JOIN boards b ON b.id = c.board_id
+           JOIN teams tm_info ON tm_info.id = b.team_id
+           JOIN team_members mem ON mem.team_id = b.team_id AND mem.user_id = ?
+           LEFT JOIN users u ON u.id = t.assignee_id
+           WHERE t.archived = 0
+             AND (LOWER(t.title) LIKE ? OR LOWER(COALESCE(t.description, '')) LIKE ?)
+             ${teamFilter ? 'AND tm_info.slug = ?' : ''}
+           ORDER BY t.updated_at DESC
+           LIMIT 100`
+        )
+        .all(...(teamFilter ? [user.id, like, like, teamFilter] : [user.id, like, like])) as Array<{
+        id: string;
+        title: string;
+        description: string | null;
+        priority: string;
+        due_date: string | null;
+        assignee_id: string | null;
+        assignee_name: string | null;
+        board_slug: string;
+        board_name: string;
+        team_slug: string;
+        team_name: string;
+      }>;
+
+      const matches = rows.map((t) => ({
+        id: t.id,
+        title: t.title,
+        description: t.description,
+        priority: t.priority,
+        dueDate: t.due_date ? t.due_date.slice(0, 10) : null,
+        assignee: t.assignee_id ? { id: t.assignee_id, name: t.assignee_name } : null,
+        board: { slug: t.board_slug, name: t.board_name },
+        team: { slug: t.team_slug, name: t.team_name },
+      }));
       return ok({ query, count: matches.length, tasks: matches });
     }
 
@@ -626,7 +857,7 @@ async function callTool(
     }
 
     default:
-      throw new NotFoundError(`Unknown tool: ${name}`);
+      throw new ValidationError(`Unknown tool: ${name}`);
   }
 }
 

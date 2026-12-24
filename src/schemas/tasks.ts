@@ -6,6 +6,13 @@ const titleMin = 'Title must be at least 2 characters';
 const optionalStr = <T extends z.ZodType>(schema: T) =>
   z.preprocess((v) => (v === '' || v === undefined ? undefined : v), schema.optional());
 
+/** For PATCH/update forms: empty string means "explicitly clear this field" (null). */
+const nullableOptionalStr = <T extends z.ZodType>(schema: T) =>
+  z.preprocess(
+    (v) => (v === '' || v === null ? null : v === undefined ? undefined : v),
+    schema.nullable().optional()
+  );
+
 // ─── Create task ─────────────────────────────────────────────────────────────
 
 export const createTaskSchema = z.object({
@@ -27,7 +34,7 @@ export const patchTitleSchema = z.object({
 });
 
 export const patchDescriptionSchema = z.object({
-  description: optionalStr(z.string().max(5000)),
+  description: nullableOptionalStr(z.string().max(5000)),
 });
 
 export const patchPrioritySchema = z.object({
@@ -36,13 +43,13 @@ export const patchPrioritySchema = z.object({
 
 export const patchAssigneeSchema = z.object({
   assigneeId: z.preprocess(
-    (v) => (v === '' || v === 'none' || v === undefined ? undefined : v),
-    z.string().optional()
+    (v) => (v === '' || v === 'none' || v === null ? null : v === undefined ? undefined : v),
+    z.string().nullable().optional()
   ),
 });
 
 export const patchDueDateSchema = z.object({
-  dueDate: optionalStr(z.coerce.date()),
+  dueDate: nullableOptionalStr(z.coerce.date()),
 });
 
 // ─── Move task ───────────────────────────────────────────────────────────────
@@ -57,7 +64,9 @@ export const bulkDeleteSchema = z.object({
   taskIds: z
     .string()
     .min(1, 'No tasks selected')
-    .transform((v) => v.split(',').filter((id): id is string => id.length > 0)),
+    .transform((v) => v.split(',').filter((id): id is string => id.length > 0))
+    .refine((ids) => ids.length > 0, 'No tasks selected')
+    .refine((ids) => ids.length <= 200, 'Cannot delete more than 200 tasks at once'),
 });
 
 // ─── Checklist ───────────────────────────────────────────────────────────────

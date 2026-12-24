@@ -40,7 +40,7 @@ test.describe('ClickDown E2E Kanban Workflow', () => {
     // Should redirect to dashboard
     await expect(page).toHaveURL('/dashboard');
     await expect(page.locator('.sidebar strong')).toContainText('Alex Playwright');
-    await expect(page.locator('main h2')).toContainText('Welcome to ClickDown!');
+    await expect(page.locator('main h1')).toContainText('Welcome to ClickDown!');
 
     // 3. Create a Team
     await page.click('text=Create Your First Team');
@@ -69,15 +69,15 @@ test.describe('ClickDown E2E Kanban Workflow', () => {
     // Verify default columns exist
     const columns = page.locator('.kanban-column');
     await expect(columns).toHaveCount(4);
-    await expect(columns.nth(0).locator('h3')).toContainText('Backlog');
-    await expect(columns.nth(1).locator('h3')).toContainText('To Do');
-    await expect(columns.nth(2).locator('h3')).toContainText('In Progress');
-    await expect(columns.nth(3).locator('h3')).toContainText('Done');
+    await expect(columns.nth(0).locator('.column-title')).toContainText('Backlog');
+    await expect(columns.nth(1).locator('.column-title')).toContainText('To Do');
+    await expect(columns.nth(2).locator('.column-title')).toContainText('In Progress');
+    await expect(columns.nth(3).locator('.column-title')).toContainText('Done');
 
     // 5. Add a Task to To Do column (index 1)
     const toDoColumn = columns.nth(1);
     await toDoColumn.locator('footer button').click();
-    await expect(page.locator('dialog h3')).toContainText('Add New Task');
+    await expect(page.locator('dialog[open] h3')).toContainText('Add New Task');
     await page.fill('#taskTitle', taskTitle);
     await page.fill('#taskDescription', 'This is a task description created by Playwright');
     await page.selectOption('#taskPriority', 'high');

@@ -8,6 +8,7 @@ import { ColumnTasks } from '../components/fragments/column-tasks';
 import { Layout } from '../components/layout';
 import { BoardPage } from '../components/pages/board';
 import { db } from '../config/database';
+import { disconnectBoardSockets } from '../realtime/handlers';
 import { realtime } from '../realtime/realtime';
 import {
   createBoardSchema,
@@ -18,6 +19,7 @@ import {
   updateColumnSchema,
 } from '../schemas';
 import { boardService } from '../services/board.service';
+import { labelService } from '../services/label.service';
 import { taskService } from '../services/task.service';
 import { teamService } from '../services/team.service';
 import {
@@ -212,9 +214,9 @@ export async function handleBoardRoutes(
           return new Response('Access Denied', { status: 403 });
         }
 
-        // Notify connected viewers before deleting — their refresh will hit a
-        // 404 and redirect them back to the team page.
+        // Notify connected viewers and disconnect sockets before deleting.
         realtime.broadcastRefresh(board.id);
+        disconnectBoardSockets(board.id);
 
         // Delete board
         boardService.deleteBoard(board.id);
@@ -257,6 +259,9 @@ export async function handleBoardRoutes(
         const board = boardService.getBySlug(team.id, boardSlug);
         const columns = boardService.getColumnsForBoard(board.id);
         const filterAssigned = url.searchParams.get('assignedToMe') === 'on';
+        const filterPriority = (url.searchParams.get('priority') || '').trim();
+        const filterLabel = (url.searchParams.get('label') || '').trim();
+        const filterAssignee = (url.searchParams.get('assignee') || '').trim();
         // Deep-link target: only auto-open a valid task on this board.
         const requestedTaskId = url.searchParams.get('task');
         let openTaskId: string | null = null;
@@ -272,44 +277,87 @@ export async function handleBoardRoutes(
         const searchQuery = url.searchParams.get('q') || '';
         const showArchived = url.searchParams.get('archived') === 'true';
         const canAdmin = teamService.isTeamAdmin(team.id, user.id);
+        const canEdit = teamService.canEditTasks(team.id, user.id);
         const archivedCount = taskService.countArchivedOnBoard(board.id);
+        const hasFilters = Boolean(
+          searchQuery.trim() || filterAssigned || filterPriority || filterLabel || filterAssignee
+        );
+        const tasksQs = [
+          filterAssigned ? 'assigned=true' : '',
+          searchQuery ? `q=${encodeURIComponent(searchQuery)}` : '',
+          showArchived ? 'archived=true' : '',
+          filterPriority ? `priority=${encodeURIComponent(filterPriority)}` : '',
+          filterLabel ? `label=${encodeURIComponent(filterLabel)}` : '',
+          filterAssignee ? `assignee=${encodeURIComponent(filterAssignee)}` : '',
+        ]
+          .filter(Boolean)
+          .join('&');
 
         // HTMX partial: search/filter swaps only ask for the board's columns.
-        // Returning just the children of .kanban-board keeps the board element
-        // (Alpine state + delegated listeners) intact and avoids nesting.
+        // Also OOB-swap #board-filter-banner so the active-filter notice stays in sync.
         if (req.headers.get('HX-Request') === 'true') {
-          const tasksQs = [
-            filterAssigned ? 'assigned=true' : '',
-            searchQuery ? `q=${encodeURIComponent(searchQuery)}` : '',
-            showArchived ? 'archived=true' : '',
-          ]
-            .filter(Boolean)
-            .join('&');
+          const boardBase = `/teams/${teamSlug}/boards/${board.slug}`;
           const fragment = await (
-            <BoardColumns
-              boardBase={`/teams/${teamSlug}/boards/${board.slug}`}
-              columns={columns}
-              tasksQuery={tasksQs ? `?${tasksQs}` : ''}
-              canAdmin={canAdmin}
-            />
+            <>
+              <div id="board-filter-banner" hx-swap-oob="true">
+                {showArchived && (
+                  <div class="board-mode-banner" role="status">
+                    <span>
+                      Viewing archived tasks. Drag-and-drop is paused while viewing the archive.
+                    </span>
+                    <a href={boardBase}>Back to active board</a>
+                  </div>
+                )}
+                {hasFilters && !showArchived && (
+                  <div class="board-mode-banner filter-banner" role="status">
+                    <span>Filters are active — drag-and-drop reordering is paused.</span>
+                    <a href={boardBase}>Clear filters</a>
+                  </div>
+                )}
+              </div>
+              <BoardColumns
+                boardBase={boardBase}
+                columns={columns}
+                tasksQuery={tasksQs ? `?${tasksQs}` : ''}
+                canAdmin={canAdmin}
+                canEdit={canEdit}
+                hasFilters={hasFilters}
+                showArchived={showArchived}
+              />
+            </>
           );
           return new Response(fragment, {
             headers: { 'Content-Type': 'text/html', Vary: 'HX-Request' },
           });
         }
 
+        const teamBoards = boardService.getBoardsForTeam(team.id);
+        const teamLabels = labelService.listForTeam(team.id);
+        const teamMembers = teamService.getTeamMembers(team.id);
+
         const html = await (
           <Layout title={board.name} user={user} scripts={['/js/board.js']}>
             <BoardPage
               board={board}
+              teamName={team.name}
               teamSlug={teamSlug}
+              teamBoards={teamBoards.map((b) => ({ slug: b.slug, name: b.name }))}
+              teamLabels={teamLabels.map((l) => ({ id: l.id, name: l.name, color: l.color }))}
+              teamMembers={teamMembers.map((m) => ({
+                id: m.user.id,
+                displayName: m.user.displayName,
+              }))}
               columns={columns}
               user={user}
               filterAssigned={filterAssigned}
+              filterPriority={filterPriority}
+              filterLabel={filterLabel}
+              filterAssignee={filterAssignee}
               openTaskId={openTaskId}
               searchQuery={searchQuery}
               showArchived={showArchived}
               canAdmin={canAdmin}
+              canEdit={canEdit}
               archivedCount={archivedCount}
             />
           </Layout>
@@ -366,18 +414,26 @@ export async function handleBoardRoutes(
         const assignedOnly = url.searchParams.get('assigned') === 'true';
         const showArchived = url.searchParams.get('archived') === 'true';
         const search = (url.searchParams.get('q') || '').trim();
+        const priorityFilter = (url.searchParams.get('priority') || '').trim();
+        const labelFilter = (url.searchParams.get('label') || '').trim();
+        const assigneeFilter = (url.searchParams.get('assignee') || '').trim();
         const searchClause = search
           ? `AND (LOWER(t.title) LIKE ? OR LOWER(COALESCE(t.description,'')) LIKE ?)`
           : '';
         const archiveClause = showArchived ? 'AND t.archived = 1' : 'AND t.archived = 0';
 
-        // Get tasks for this column
+        // Get tasks for this column with metadata counts in one query (no N+1)
         let tasksQuery = `
             SELECT
               t.*,
               a.id as assignee_id,
               a.display_name as assignee_name,
-              a.avatar_seed as assignee_seed
+              a.avatar_seed as assignee_seed,
+              (SELECT COUNT(*) FROM task_checklist cl WHERE cl.task_id = t.id) as checklist_total,
+              (SELECT COUNT(*) FROM task_checklist cl WHERE cl.task_id = t.id AND cl.completed = 1) as checklist_done,
+              (SELECT COUNT(*) FROM task_comments cm WHERE cm.task_id = t.id) as comment_count,
+              (SELECT COUNT(*) FROM task_attachments at WHERE at.task_id = t.id) as attachment_count,
+              (SELECT COUNT(*) FROM task_links lk WHERE lk.task_id = t.id) as link_count
             FROM tasks t
             LEFT JOIN users a ON a.id = t.assignee_id
             WHERE t.column_id = ?
@@ -394,15 +450,63 @@ export async function handleBoardRoutes(
         if (assignedOnly) {
           tasksQuery += ' AND t.assignee_id = ?';
           queryParams.push(user.id);
+        } else if (assigneeFilter === 'unassigned') {
+          tasksQuery += ' AND t.assignee_id IS NULL';
+        } else if (assigneeFilter) {
+          tasksQuery += ' AND t.assignee_id = ?';
+          queryParams.push(assigneeFilter);
+        }
+
+        if (priorityFilter) {
+          tasksQuery += ' AND t.priority = ?';
+          queryParams.push(priorityFilter);
+        }
+
+        if (labelFilter) {
+          tasksQuery +=
+            ' AND EXISTS (SELECT 1 FROM task_labels tl WHERE tl.task_id = t.id AND tl.label_id = ?)';
+          queryParams.push(labelFilter);
         }
 
         tasksQuery += ' ORDER BY t.position';
 
         const tasks = db.prepare(tasksQuery).all(...queryParams) as Array<Record<string, unknown>>;
 
+        // Batch-fetch labels for all tasks in this column (1 query total).
+        const labelsByTask = new Map<string, Array<{ id: string; name: string; color: string }>>();
+        if (tasks.length > 0) {
+          const ids = tasks.map((t) => t.id as string);
+          const placeholders = ids.map(() => '?').join(',');
+          const labelRows = db
+            .prepare(
+              `SELECT tl.task_id, l.id, l.name, l.color
+               FROM task_labels tl
+               JOIN labels l ON l.id = tl.label_id
+               WHERE tl.task_id IN (${placeholders})
+               ORDER BY l.name`
+            )
+            .all(...ids) as Array<{ task_id: string; id: string; name: string; color: string }>;
+          for (const lr of labelRows) {
+            const existing = labelsByTask.get(lr.task_id) ?? [];
+            existing.push({ id: lr.id, name: lr.name, color: lr.color });
+            labelsByTask.set(lr.task_id, existing);
+          }
+        }
+
+        const hasFilters = Boolean(
+          search || assignedOnly || priorityFilter || labelFilter || assigneeFilter
+        );
+
+        const canEdit = teamService.canEditTasks(team.id, user.id);
+        const canAdmin = teamService.isTeamAdmin(team.id, user.id);
+
         const html = await (
           <ColumnTasks
             columnId={columnId}
+            hasFilters={hasFilters}
+            showArchived={showArchived}
+            canEdit={canEdit}
+            canSelect={canAdmin}
             tasks={tasks.map((t) => ({
               id: t.id as string,
               title: t.title as string,
@@ -415,6 +519,12 @@ export async function handleBoardRoutes(
                     avatarSeed: t.assignee_seed as string,
                   }
                 : null,
+              labels: labelsByTask.get(t.id as string) ?? [],
+              checklistTotal: Number(t.checklist_total ?? 0),
+              checklistDone: Number(t.checklist_done ?? 0),
+              commentCount: Number(t.comment_count ?? 0),
+              attachmentCount: Number(t.attachment_count ?? 0),
+              linkCount: Number(t.link_count ?? 0),
             }))}
           />
         );
@@ -706,8 +816,10 @@ export async function handleBoardRoutes(
         // Verify user has access to this board
         const column = boardService.getColumnById(columnId);
         const board = boardService.getById(column.boardId);
-        if (!teamService.isTeamMember(board.teamId, user.id)) {
-          return new Response('Access Denied', { status: 403 });
+        if (!teamService.canEditTasks(board.teamId, user.id)) {
+          return new Response('Access Denied: view-only members cannot reorder tasks', {
+            status: 403,
+          });
         }
 
         const data = await parseFormData(req);

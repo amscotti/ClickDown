@@ -35,4 +35,12 @@ describe('rate limiting', () => {
     resetRateLimit();
     expect(checkRateLimit('scope:key')).toBe(true);
   });
+
+  test('supports custom max and windowMs options', async () => {
+    expect(checkRateLimit('custom:key', { max: 2, windowMs: 30 })).toBe(true);
+    expect(checkRateLimit('custom:key', { max: 2, windowMs: 30 })).toBe(true);
+    expect(checkRateLimit('custom:key', { max: 2, windowMs: 30 })).toBe(false);
+    await Bun.sleep(40);
+    expect(checkRateLimit('custom:key', { max: 2, windowMs: 30 })).toBe(true);
+  });
 });

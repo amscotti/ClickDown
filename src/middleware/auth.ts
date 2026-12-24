@@ -21,14 +21,14 @@ export function getSessionFromRequest(req: Request): AuthUser | null {
     return null;
   }
 
-  const stmt = db.prepare(`
+  const stmt = db.query(`
     SELECT s.*, u.id as userId, u.email, u.display_name as displayName, u.avatar_seed as avatarSeed
     FROM sessions s
     JOIN users u ON s.user_id = u.id
-    WHERE s.id = ? AND datetime(s.expires_at) > datetime('now')
+    WHERE s.id = ? AND s.expires_at > ?
   `);
 
-  const row = stmt.get(sessionId) as
+  const row = stmt.get(sessionId, new Date().toISOString()) as
     | {
         id: string;
         userId: string;

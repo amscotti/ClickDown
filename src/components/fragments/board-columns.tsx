@@ -10,16 +10,25 @@ interface BoardColumnsProps {
   columns: BoardColumnsColumn[];
   tasksQuery: string;
   canAdmin: boolean;
+  canEdit?: boolean;
+  hasFilters?: boolean;
+  showArchived?: boolean;
 }
 
 /**
  * Children of `.kanban-board`. Rendered standalone as the HTMX partial for
  * search/filter requests, so the board element itself (its Alpine state and
- * delegated drag listeners) is never replaced — swapping innerHTML with a
- * fragment that contained the board itself previously nested boards and
- * broke column drag-reorder.
+ * delegated drag listeners) is never replaced.
  */
-export function BoardColumns({ boardBase, columns, tasksQuery, canAdmin }: BoardColumnsProps) {
+export function BoardColumns({
+  boardBase,
+  columns,
+  tasksQuery,
+  canAdmin,
+  canEdit = true,
+  hasFilters = false,
+  showArchived = false,
+}: BoardColumnsProps) {
   return (
     <>
       {columns.map((column) => (
@@ -42,22 +51,31 @@ export function BoardColumns({ boardBase, columns, tasksQuery, canAdmin }: Board
                     draggable="true"
                     role="button"
                     tabindex="0"
-                    aria-label="Drag to reorder column"
+                    aria-label={`Drag to reorder column ${column.name}`}
                     title="Drag to reorder column"
                   >
                     ⋮⋮
                   </span>
                 </>
               )}
-              <h3 safe>{column.name}</h3>
-              <span class="task-count" id={`task-count-${column.id}`}>
-                0
-              </span>
-              {column.wipLimit && (
-                <span class="wip-limit" title="WIP Limit">
-                  {column.wipLimit}
+              <h2 safe class="column-title">
+                {column.name}
+              </h2>
+              <span
+                class="task-count-group"
+                title={
+                  column.wipLimit && column.wipLimit > 0
+                    ? `WIP limit: ${column.wipLimit}`
+                    : 'Task count'
+                }
+              >
+                <span class="task-count" id={`task-count-${column.id}`}>
+                  0
                 </span>
-              )}
+                {column.wipLimit && column.wipLimit > 0 ? (
+                  <span class="wip-limit"> / {column.wipLimit}</span>
+                ) : null}
+              </span>
             </div>
             {canAdmin && (
               <div class="column-header-right">
@@ -66,7 +84,7 @@ export function BoardColumns({ boardBase, columns, tasksQuery, canAdmin }: Board
                   class="column-menu-btn"
                   hx-get={`${boardBase}/columns/${column.id}/edit`}
                   hx-target="#modal-container"
-                  aria-label="Column options"
+                  aria-label={`Options for column ${column.name}`}
                   title="Edit column"
                 >
                   ⋮
@@ -87,20 +105,23 @@ export function BoardColumns({ boardBase, columns, tasksQuery, canAdmin }: Board
             <div class="loading-spinner">Loading tasks...</div>
           </div>
 
-          <footer class="column-footer">
-            <button
-              type="button"
-              hx-get={`${boardBase}/tasks/new?columnId=${column.id}`}
-              hx-target="#modal-container"
-              class="secondary"
-            >
-              + Add Task
-            </button>
-          </footer>
+          {canEdit && (
+            <footer class="column-footer">
+              <button
+                type="button"
+                hx-get={`${boardBase}/tasks/new?columnId=${column.id}`}
+                hx-target="#modal-container"
+                class="secondary"
+                aria-label={`Add task to ${column.name}`}
+              >
+                + Add Task
+              </button>
+            </footer>
+          )}
         </section>
       ))}
 
-      {canAdmin && (
+      {canAdmin && !showArchived && !hasFilters && (
         <button
           type="button"
           hx-get={`${boardBase}/columns/new`}

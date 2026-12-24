@@ -66,8 +66,8 @@ export function BoardEdit({ teamSlug, board }: PropsWithChildren<BoardEditProps>
         <form
           method="post"
           hx-post={`/teams/${teamSlug}/boards/${board.slug}/delete`}
-          hx-target="#modal-container"
-          hx-swap="outerHTML"
+          hx-target="dialog[open] .modal-errors"
+          hx-swap="innerHTML"
           hx-confirm="Are you sure you want to delete this board? This will delete all columns and tasks inside it. This action cannot be undone."
         >
           <button type="submit" class="contrast danger">

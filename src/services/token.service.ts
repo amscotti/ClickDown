@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { nanoid } from 'nanoid';
 import { db } from '../config/database';
 import type { AuthUser } from '../middleware/auth';
@@ -27,7 +26,7 @@ interface ApiTokenRow {
 }
 
 function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
+  return new Bun.CryptoHasher('sha256').update(token).digest('hex');
 }
 
 function mapRow(row: ApiTokenRow): ApiToken {
@@ -55,7 +54,7 @@ export class TokenService {
     const id = nanoid();
     const now = new Date().toISOString();
 
-    db.prepare(
+    db.query(
       `INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`
     ).run(id, userId, trimmed, hashToken(token), token.slice(0, 11), now);
@@ -77,7 +76,7 @@ export class TokenService {
   /** List non-revoked tokens for a user (plaintext is never returned). */
   listForUser(userId: string): ApiToken[] {
     const rows = db
-      .prepare(
+      .query(
         `SELECT * FROM api_tokens WHERE user_id = ? AND revoked_at IS NULL
          ORDER BY created_at DESC`
       )
@@ -87,11 +86,11 @@ export class TokenService {
 
   /** Revoke a token. No-op if already revoked; throws if not found or not owned. */
   revoke(userId: string, tokenId: string): void {
-    const row = db.prepare('SELECT user_id FROM api_tokens WHERE id = ?').get(tokenId) as
+    const row = db.query('SELECT user_id FROM api_tokens WHERE id = ?').get(tokenId) as
       | { user_id: string }
       | undefined;
     if (!row || row.user_id !== userId) throw new NotFoundError('Token');
-    db.prepare(`UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`).run(
+    db.query(`UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`).run(
       new Date().toISOString(),
       tokenId
     );
@@ -105,7 +104,7 @@ export class TokenService {
   authenticate(token: string): AuthUser | null {
     if (!token.startsWith('cd_')) return null;
     const row = db
-      .prepare(
+      .query(
         `SELECT t.id as token_id, t.last_used_at, u.id, u.display_name, u.email, u.avatar_seed
          FROM api_tokens t JOIN users u ON u.id = t.user_id
          WHERE t.token_hash = ? AND t.revoked_at IS NULL`
@@ -124,7 +123,7 @@ export class TokenService {
 
     const oneMinuteAgo = Date.now() - 60_000;
     if (!row.last_used_at || new Date(row.last_used_at).getTime() < oneMinuteAgo) {
-      db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(
+      db.query('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(
         new Date().toISOString(),
         row.token_id
       );

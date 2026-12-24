@@ -16,7 +16,7 @@ export class LabelService {
 
   listForTeam(teamId: string): Label[] {
     const rows = db
-      .prepare('SELECT * FROM labels WHERE team_id = ? ORDER BY name')
+      .query('SELECT * FROM labels WHERE team_id = ? ORDER BY name')
       .all(teamId) as Array<{
       id: string;
       team_id: string;
@@ -35,7 +35,7 @@ export class LabelService {
 
   listForTask(taskId: string): Label[] {
     const rows = db
-      .prepare(
+      .query(
         `SELECT l.* FROM labels l
          JOIN task_labels tl ON tl.label_id = l.id
          WHERE tl.task_id = ?
@@ -64,7 +64,7 @@ export class LabelService {
     if (!/^#[0-9a-fA-F]{6}$/.test(color)) throw new Error('Invalid label color');
     const id = nanoid();
     const now = new Date().toISOString();
-    db.prepare(
+    db.query(
       'INSERT INTO labels (id, team_id, name, color, created_at) VALUES (?, ?, ?, ?, ?)'
     ).run(id, teamId, name.trim(), color, now);
     return {
@@ -78,7 +78,7 @@ export class LabelService {
 
   addToTask(taskId: string, labelId: string): void {
     const valid = db
-      .prepare(
+      .query(
         `SELECT 1 FROM tasks t
          JOIN columns c ON c.id = t.column_id
          JOIN boards b ON b.id = c.board_id
@@ -87,18 +87,18 @@ export class LabelService {
       )
       .get(labelId, taskId);
     if (!valid) throw new Error('Label does not belong to the task team');
-    db.prepare('INSERT OR IGNORE INTO task_labels (task_id, label_id) VALUES (?, ?)').run(
+    db.query('INSERT OR IGNORE INTO task_labels (task_id, label_id) VALUES (?, ?)').run(
       taskId,
       labelId
     );
   }
 
   removeFromTask(taskId: string, labelId: string): void {
-    db.prepare('DELETE FROM task_labels WHERE task_id = ? AND label_id = ?').run(taskId, labelId);
+    db.query('DELETE FROM task_labels WHERE task_id = ? AND label_id = ?').run(taskId, labelId);
   }
 
   delete(labelId: string, teamId: string): void {
-    db.prepare('DELETE FROM labels WHERE id = ? AND team_id = ?').run(labelId, teamId);
+    db.query('DELETE FROM labels WHERE id = ? AND team_id = ?').run(labelId, teamId);
   }
 }
 

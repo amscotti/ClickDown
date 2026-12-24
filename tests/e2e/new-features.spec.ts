@@ -600,9 +600,11 @@ test.describe('UI/UX & interaction regressions', () => {
     await descPatch2;
     expect(descPatchCount).toBe(1);
 
-    const dialogToast = page.locator('dialog[open] > .toast');
+    const dialogToast = page.locator('dialog[open] .toast');
     await expect(dialogToast).toBeVisible();
-    expect(await dialogToast.evaluate((el) => getComputedStyle(el).position)).toBe('fixed');
+    expect(
+      await dialogToast.evaluate((el) => getComputedStyle(el.parentElement ?? el).position)
+    ).toBe('fixed');
 
     await page.locator('dialog[open] header button.close').click();
     await expect(page.locator('dialog[open]')).toHaveCount(0, { timeout: 5000 });

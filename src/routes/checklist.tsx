@@ -19,8 +19,13 @@ export async function handleChecklistRoutes(
     if (user instanceof Response) return { user: null, error: user };
     try {
       const task = taskService.getByIdWithDetails(taskId);
-      if (!task.columnTeamId || !teamService.isTeamMember(task.columnTeamId, user.id)) {
-        return { user, error: new Response('Access Denied', { status: 403 }) };
+      if (!task.columnTeamId || !teamService.canEditTasks(task.columnTeamId, user.id)) {
+        return {
+          user,
+          error: new Response('Access Denied: view-only members cannot edit tasks', {
+            status: 403,
+          }),
+        };
       }
       return { user, task };
     } catch {
@@ -49,7 +54,7 @@ export async function handleChecklistRoutes(
     const access = await verifyTaskAccess(req, taskId);
     if (access.error) return access.error;
     const data = await parseFormData(req);
-    const input = validateBody(data, checklistAddSchema);
+    const input = validateBody(data, checklistAddSchema, { toast: true });
     if (input instanceof Response) return input;
     taskService.addChecklistItem(taskId, input.text);
     activityService.record(taskId, 'added checklist item', access.user.id);

@@ -21,7 +21,7 @@ export function LandingPage() {
       </div>
 
       {/* Visual Mockup of the Kanban Board */}
-      <div class="landing-preview-container">
+      <div class="landing-preview-container" aria-hidden="true">
         <div class="landing-preview-board">
           <div class="preview-column">
             <div class="preview-column-header" style="--col-color: var(--priority-medium);">
@@ -65,17 +65,25 @@ export function LandingPage() {
           </div>
 
           <div class="preview-column">
-            <div class="preview-column-header" style="--col-color: var(--priority-urgent);">
+            <div class="preview-column-header" style="--col-color: var(--color-success, #10b981);">
               <span class="preview-dot"></span>
               <span>Done</span>
               <span class="preview-badge">1</span>
             </div>
             <div class="preview-tasks">
-              <div class="preview-card" style="border-left: 4px solid var(--priority-urgent);">
+              <div
+                class="preview-card"
+                style="border-left: 4px solid var(--color-success, #10b981);"
+              >
                 <h5>Visual UI Overhaul</h5>
                 <p>Standardized typography, cards, and navigation</p>
                 <div class="preview-card-footer">
-                  <span class="preview-priority-badge urgent">Urgent</span>
+                  <span
+                    class="preview-priority-badge"
+                    style="background: rgba(16, 185, 129, 0.14); color: #059669;"
+                  >
+                    Done
+                  </span>
                 </div>
               </div>
             </div>

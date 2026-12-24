@@ -73,6 +73,18 @@ export function TeamPage({
               </button>
             </div>
           ) : null}
+          {!isOwner ? (
+            <form
+              method="post"
+              hx-post={`/teams/${team.slug}/leave`}
+              hx-swap="none"
+              hx-confirm={`Leave "${team.name}"? Any tasks assigned to you in this team will be unassigned.`}
+            >
+              <button type="submit" class="outline secondary">
+                Leave Team
+              </button>
+            </form>
+          ) : null}
         </header>
 
         <section class="team-content">
@@ -140,12 +152,19 @@ export function TeamPage({
                         hx-swap="none"
                         title="Change role"
                       >
-                        <select name="role" class="role-select">
+                        <select
+                          name="role"
+                          class="role-select"
+                          aria-label={`Role for ${member.user.displayName}`}
+                        >
                           <option value="admin" selected={member.role === 'admin'}>
                             Admin
                           </option>
                           <option value="member" selected={member.role === 'member'}>
                             Member
+                          </option>
+                          <option value="viewer" selected={member.role === 'viewer'}>
+                            Viewer (read-only)
                           </option>
                         </select>
                       </form>
@@ -158,8 +177,8 @@ export function TeamPage({
                         <button
                           type="submit"
                           class="secondary outline member-remove"
-                          title="Remove member"
-                          aria-label="Remove member"
+                          title={`Remove ${member.user.displayName}`}
+                          aria-label={`Remove ${member.user.displayName}`}
                         >
                           &times;
                         </button>

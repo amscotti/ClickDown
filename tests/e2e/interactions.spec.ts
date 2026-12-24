@@ -123,7 +123,7 @@ test.describe('ClickDown E2E Kanban Interactions', () => {
 
     // Verify changes are visible on column
     await expect(editModal).not.toBeVisible();
-    await expect(toDoColumn.locator('h3')).toContainText('Ready Dev');
+    await expect(toDoColumn.locator('.column-title')).toContainText('Ready Dev');
     await expect(toDoColumn.locator('.wip-limit')).toContainText('1');
 
     // 5. Add Task 1 (should NOT exceed WIP limit since WIP limit is 1 and task count is 1)

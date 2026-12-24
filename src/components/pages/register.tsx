@@ -1,6 +1,12 @@
 import { alpine } from '../../utils/html';
 
-export function RegisterPage() {
+export function RegisterPage({
+  redirectTo = '/dashboard',
+  registrationMode = 'open',
+}: {
+  redirectTo?: string;
+  registrationMode?: string;
+}) {
   return (
     <div class="grid" style="place-items: center; min-height: 60vh;">
       <div style="max-width: 400px; width: 100%;">
@@ -8,6 +14,12 @@ export function RegisterPage() {
           <h1>Create Account</h1>
           <h2>Join ClickDown today</h2>
         </hgroup>
+
+        {registrationMode === 'closed' ? (
+          <article class="inline-error">
+            Registration is currently closed. Ask your team admin to enable signups.
+          </article>
+        ) : null}
 
         <form
           method="post"
@@ -17,6 +29,7 @@ export function RegisterPage() {
           x-data="registerForm"
         >
           <div id="form-errors"></div>
+          <input type="hidden" name="redirect" value={redirectTo} />
 
           <label for="email">Email</label>
           <input
@@ -102,12 +115,14 @@ export function RegisterPage() {
           />
           <span
             x-show="confirmPassword !== '' && !passwordsMatch"
+            x-cloak
             style="display: block; font-size: 0.85rem; color: var(--pico-color-danger); margin-top: -0.5rem; margin-bottom: 1rem;"
           >
-            ❌ Passwords do not match
+            ✕ Passwords do not match
           </span>
           <span
             x-show="confirmPassword !== '' && passwordsMatch"
+            x-cloak
             style="display: block; font-size: 0.85rem; color: var(--pico-color-success); margin-top: -0.5rem; margin-bottom: 1rem;"
           >
             ✓ Passwords match
@@ -119,14 +134,23 @@ export function RegisterPage() {
             {...alpine({ ':disabled': '!canSubmit' })}
           >
             <span class="btn-text">Create Account</span>
-            <span class="htmx-indicator spinner" style="display: none;">
+            <span class="htmx-indicator spinner" aria-hidden="true">
               {' '}
               ⏳
             </span>
           </button>
 
           <small style="display: block; text-align: center; margin-top: 1rem;">
-            Already have an account? <a href="/login">Login</a>
+            Already have an account?{' '}
+            <a
+              href={
+                redirectTo && redirectTo !== '/dashboard'
+                  ? `/login?redirect=${encodeURIComponent(redirectTo)}`
+                  : '/login'
+              }
+            >
+              Login
+            </a>
           </small>
         </form>
       </div>

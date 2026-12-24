@@ -17,6 +17,7 @@ import { TaskDetailModal } from '../../src/components/task-detail-modal';
 import { safeAttachmentContentType } from '../../src/routes/extras';
 import { attachmentPath } from '../../src/services/attachment.service';
 import {
+  contrastTextColor,
   escapeHtml,
   externalOrigin,
   resolvePublicPath,
@@ -29,7 +30,7 @@ describe('html utils', () => {
     expect(escapeHtml(`<script>alert("x")</script>`)).toBe(
       '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;'
     );
-    expect(escapeHtml(`it's me & you`)).toBe('it&#39;s me &amp; you');
+    expect(escapeHtml(`it's me & you`)).toBe('it&#x27;s me &amp; you');
   });
 
   test('safeRedirectPath allows relative paths only', () => {
@@ -226,7 +227,10 @@ describe('html utils', () => {
     expect(html).not.toMatch(/class="md-toggle active"[^>]*>Preview<\/button>/);
     expect(html).toContain('<span class="field-heading">Activity</span>');
     expect(html).toContain('<span class="field-heading" style="margin-bottom:0;">Checklist</span>');
-    expect(html).toContain(`Created by Alice Builder on ${createdAt.toLocaleDateString()}`);
+    expect(html).toContain('Created by');
+    expect(html).toContain('Alice Builder');
+    expect(html).toContain('data-local-time="date"');
+    expect(html).toContain(createdAt.toLocaleDateString());
 
     const checklistHtml = await ChecklistSection({
       checklist: [{ id: 'c1', text: 'Verify CSS', completed: true }],
@@ -274,5 +278,37 @@ describe('html utils', () => {
     });
     expect(plural).toContain('2 members · 3 boards');
     expect(plural).toContain('4 columns</small>');
+  });
+
+  test('contrastTextColor chooses dark text on light backgrounds and white on dark', () => {
+    expect(contrastTextColor('#ffffff')).toBe('#0f172a');
+    expect(contrastTextColor('#fde047')).toBe('#0f172a');
+    expect(contrastTextColor('#1e293b')).toBe('#ffffff');
+    expect(contrastTextColor('#4f46e5')).toBe('#ffffff');
+  });
+
+  test('TaskCard renders labels, checklist progress, comment/attachment counts, and stripped markdown', async () => {
+    const html = await TaskCard({
+      task: {
+        id: 't-rich',
+        title: 'Rich Card',
+        description: '**Bold** [docs](https://example.com) `code`',
+        priority: 'high',
+        dueDate: null,
+        assignee: null,
+        labels: [{ id: 'l1', name: 'Urgent UI', color: '#fde047' }],
+        checklistTotal: 4,
+        checklistDone: 2,
+        commentCount: 3,
+        attachmentCount: 1,
+      },
+    });
+    expect(html).toContain('Bold docs code');
+    expect(html).not.toContain('**Bold**');
+    expect(html).toContain('Urgent UI');
+    expect(html).toContain('color: #0f172a');
+    expect(html).toContain('2/4');
+    expect(html).toContain('3 comments');
+    expect(html).toContain('1 attachment');
   });
 });

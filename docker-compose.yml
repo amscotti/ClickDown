@@ -1,0 +1,38 @@
+# Internal-network (LAN/VPN) deployment for a small team (3-15 people).
+# Usage: docker compose up -d --build
+services:
+  clickdown:
+    build: .
+    container_name: clickdown
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DB_PATH: /app/data/clickdown.db
+      UPLOAD_DIR: /app/data/uploads
+      LOG_LEVEL: info
+      # Optional: set when accessing via a DNS name or reverse proxy (e.g. Caddy/Nginx).
+      # APP_URL: http://clickdown.lan:3000
+      # TRUST_PROXY: "true"
+      # COOKIE_SECURE: "true"
+      # Optional: open (default) | invite_only | closed
+      # REGISTRATION_MODE: invite_only
+    volumes:
+      - clickdown-data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://localhost:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+volumes:
+  clickdown-data:

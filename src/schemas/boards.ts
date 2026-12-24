@@ -5,6 +5,13 @@ const nameMin = 'Name must be at least 2 characters';
 const optionalStr = <T extends z.ZodType>(schema: T) =>
   z.preprocess((v) => (v === '' || v === undefined ? undefined : v), schema.optional());
 
+/** For update forms: empty string means "explicitly clear this field" (null). */
+const nullableOptionalStr = <T extends z.ZodType>(schema: T) =>
+  z.preprocess(
+    (v) => (v === '' || v === null ? null : v === undefined ? undefined : v),
+    schema.nullable().optional()
+  );
+
 // ─── Board CRUD ──────────────────────────────────────────────────────────────
 
 export const createBoardSchema = z.object({
@@ -14,7 +21,7 @@ export const createBoardSchema = z.object({
 
 export const updateBoardSchema = z.object({
   name: z.string().trim().min(2, nameMin).max(100).optional(),
-  description: optionalStr(z.string().trim().max(500)),
+  description: nullableOptionalStr(z.string().trim().max(500)),
 });
 
 // ─── Column CRUD ─────────────────────────────────────────────────────────────
@@ -27,8 +34,8 @@ export const createColumnSchema = z.object({
 
 export const updateColumnSchema = z.object({
   name: z.string().trim().min(2, 'Column name must be at least 2 characters').max(50).optional(),
-  color: optionalStr(z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Invalid hex color')),
-  wipLimit: optionalStr(z.coerce.number().int().min(0, 'WIP limit must be >= 0').max(999)),
+  color: nullableOptionalStr(z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Invalid hex color')),
+  wipLimit: nullableOptionalStr(z.coerce.number().int().min(0, 'WIP limit must be >= 0').max(999)),
 });
 
 // ─── Reorder ─────────────────────────────────────────────────────────────────

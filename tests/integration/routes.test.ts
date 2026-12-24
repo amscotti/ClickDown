@@ -572,10 +572,10 @@ describe('HTTP Route Handler Integration Tests (in-process, coverage-instrumente
       expect(res.headers.get('Location')).toBe('/login');
     });
 
-    test('GET /profile without session redirects to login', async () => {
+    test('GET /profile without session redirects to login with redirect param', async () => {
       const res = await exec(get('/profile'));
       expect(res.status).toBe(302);
-      expect(res.headers.get('Location')).toBe('/login');
+      expect(res.headers.get('Location')).toBe('/login?redirect=%2Fprofile');
     });
 
     test('GET non-existent team returns 404', async () => {
@@ -1227,6 +1227,80 @@ describe('Extended route integration tests', () => {
       expect(res.status).toBe(200);
       const calls = callsFor(refreshSpy, extBoardId);
       expect(calls.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('Ticket links', () => {
+    test('POST /tasks/:id/links adds a validated link, rejects invalid URLs, and DELETE /links/:id removes it', async () => {
+      const taskId = insertTask('Task with links');
+
+      const badRes = await exec(
+        form(
+          `/tasks/${taskId}/links`,
+          { url: 'javascript:alert(1)', title: 'Bad' },
+          { cookie: extSession }
+        )
+      );
+      expect(badRes.status).toBe(400);
+
+      const addRes = await exec(
+        form(
+          `/tasks/${taskId}/links`,
+          { url: 'https://github.com/acme/clickdown/pull/99', title: 'PR #99' },
+          { cookie: extSession }
+        )
+      );
+      expect(addRes.status).toBe(200);
+      const html = await addRes.text();
+      expect(html).toContain('PR #99');
+      expect(html).toContain('https://github.com/acme/clickdown/pull/99');
+      expect(html).toContain('github.com');
+
+      const linkRow = testDb.prepare('SELECT id FROM task_links WHERE task_id = ?').get(taskId) as {
+        id: string;
+      };
+      expect(linkRow).toBeDefined();
+
+      // Outsider cannot delete link
+      const outsiderEmail = 'link-outsider@example.com';
+      await exec(
+        form('/register', {
+          email: outsiderEmail,
+          displayName: 'Link Outsider',
+          password: 'Password123!',
+          confirmPassword: 'Password123!',
+        })
+      );
+      const outLogin = await exec(
+        form('/login', { email: outsiderEmail, password: 'Password123!' })
+      );
+      const outCookie = extractSession(outLogin) ?? '';
+
+      const deniedAdd = await exec(
+        form(
+          `/tasks/${taskId}/links`,
+          { url: 'https://example.com', title: 'Denied' },
+          { cookie: outCookie }
+        )
+      );
+      expect(deniedAdd.status).toBe(403);
+
+      const deniedDel = await exec(
+        new Request(`${BASE}/links/${linkRow.id}`, {
+          method: 'DELETE',
+          headers: { Cookie: `session_id=${outCookie}` },
+        })
+      );
+      expect(deniedDel.status).toBe(403);
+
+      const delRes = await exec(
+        new Request(`${BASE}/links/${linkRow.id}`, {
+          method: 'DELETE',
+          headers: { Cookie: `session_id=${extSession}` },
+        })
+      );
+      expect(delRes.status).toBe(200);
+      expect(testDb.prepare('SELECT id FROM task_links WHERE id = ?').get(linkRow.id)).toBeNull();
     });
   });
 });

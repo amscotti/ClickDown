@@ -7,12 +7,19 @@ interface TeamEditTeam {
   description: string | null;
 }
 
+interface TeamEditMember {
+  role: string;
+  user: { id: string; displayName: string; email: string };
+}
+
 interface TeamEditProps {
   team: TeamEditTeam;
   isOwner: boolean;
+  members?: TeamEditMember[];
 }
 
-export function TeamEdit({ team, isOwner }: PropsWithChildren<TeamEditProps>) {
+export function TeamEdit({ team, isOwner, members = [] }: PropsWithChildren<TeamEditProps>) {
+  const transferCandidates = members.filter((m) => m.role !== 'owner');
   return (
     <Modal title="Edit Team">
       <form
@@ -56,6 +63,39 @@ export function TeamEdit({ team, isOwner }: PropsWithChildren<TeamEditProps>) {
 
       {isOwner && (
         <>
+          {transferCandidates.length > 0 && (
+            <>
+              <hr />
+              <div class="transfer-zone" style="margin-top: 1rem;">
+                <h4>Transfer Ownership</h4>
+                <p>
+                  <small>Promote another member to owner. You will become a team admin.</small>
+                </p>
+                <form
+                  method="post"
+                  hx-post={`/teams/${team.slug}/transfer-ownership`}
+                  hx-target="dialog[open] .modal-errors"
+                  hx-swap="innerHTML"
+                  hx-confirm="Transfer team ownership to the selected member? You will become an admin."
+                >
+                  <label for="transferOwnerSelect" class="sr-only">
+                    Select new owner
+                  </label>
+                  <select id="transferOwnerSelect" name="newOwnerId" required>
+                    <option value="">Choose a member…</option>
+                    {transferCandidates.map((m) => (
+                      <option safe value={m.user.id}>
+                        {m.user.displayName} ({m.user.email})
+                      </option>
+                    ))}
+                  </select>
+                  <button type="submit" class="secondary outline">
+                    Transfer Ownership
+                  </button>
+                </form>
+              </div>
+            </>
+          )}
           <hr />
           <div class="danger-zone" style="margin-top: 1rem;">
             <h4>Danger Zone</h4>
@@ -65,8 +105,8 @@ export function TeamEdit({ team, isOwner }: PropsWithChildren<TeamEditProps>) {
             <form
               method="post"
               hx-post={`/teams/${team.slug}/delete`}
-              hx-target="#modal-container"
-              hx-swap="outerHTML"
+              hx-target="dialog[open] .modal-errors"
+              hx-swap="innerHTML"
               hx-confirm="Are you sure you want to delete this team? This will delete all boards, columns, and tasks associated with it. This action cannot be undone."
             >
               <button type="submit" class="contrast danger">

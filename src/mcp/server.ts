@@ -20,6 +20,7 @@ const PARSE_ERROR = -32700;
 const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
+const MAX_BATCH_SIZE = 20;
 
 function rpcResult(id: string | number | null, result: unknown) {
   return { jsonrpc: '2.0', id, result };
@@ -54,7 +55,15 @@ async function handleMessage(msg: unknown, user: AuthUser): Promise<object | nul
   }
   const req = msg as JsonRpcRequest;
   if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') {
-    return rpcError(req.id ?? null, INVALID_REQUEST, 'Invalid JSON-RPC 2.0 request');
+    return rpcError(null, INVALID_REQUEST, 'Invalid JSON-RPC 2.0 request');
+  }
+  if (
+    req.id !== undefined &&
+    req.id !== null &&
+    typeof req.id !== 'string' &&
+    typeof req.id !== 'number'
+  ) {
+    return rpcError(null, INVALID_REQUEST, 'Invalid JSON-RPC request id');
   }
 
   const id = req.id ?? null;
@@ -93,8 +102,17 @@ async function handleMessage(msg: unknown, user: AuthUser): Promise<object | nul
       if (typeof name !== 'string' || !name) {
         return rpcError(id, INVALID_PARAMS, 'tools/call requires a "name" parameter');
       }
-      const toolArgs = (req.params?.arguments ?? {}) as Record<string, unknown>;
-      const result = await dispatchTool(name, toolArgs, user);
+      if (!MCP_TOOLS.some((t) => t.name === name)) {
+        return rpcError(id, INVALID_PARAMS, `Unknown tool: ${name}`);
+      }
+      const rawArgs = req.params?.arguments;
+      if (
+        rawArgs !== undefined &&
+        (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs))
+      ) {
+        return rpcError(id, INVALID_PARAMS, 'tools/call "arguments" must be an object');
+      }
+      const result = await dispatchTool(name, (rawArgs ?? {}) as Record<string, unknown>, user);
       return rpcResult(id, result);
     }
 
@@ -134,6 +152,12 @@ export async function handleMcpPayload(
   if (Array.isArray(parsed)) {
     if (parsed.length === 0) {
       return { status: 400, body: rpcError(null, INVALID_REQUEST, 'Empty batch') };
+    }
+    if (parsed.length > MAX_BATCH_SIZE) {
+      return {
+        status: 400,
+        body: rpcError(null, INVALID_REQUEST, `Batch too large (max ${MAX_BATCH_SIZE})`),
+      };
     }
     const responses: object[] = [];
     for (const msg of parsed) {

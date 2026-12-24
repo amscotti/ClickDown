@@ -58,11 +58,11 @@ export function ColumnEdit({ teamSlug, boardSlug, column }: PropsWithChildren<Co
           id="columnWipLimit"
           name="wipLimit"
           min="1"
-          max="50"
-          placeholder="Maximum tasks in this column"
+          max="999"
+          placeholder="No limit"
           value={column.wipLimit ? String(column.wipLimit) : ''}
         />
-        <small>Limit the number of tasks in this column</small>
+        <small>Leave blank to remove the WIP limit</small>
 
         <div class="form-actions">
           <button type="button" class="secondary" data-modal-close="remove">
@@ -77,8 +77,8 @@ export function ColumnEdit({ teamSlug, boardSlug, column }: PropsWithChildren<Co
       <form
         method="post"
         hx-post={`/teams/${teamSlug}/boards/${boardSlug}/columns/${column.id}/delete`}
-        hx-target="#modal-container"
-        hx-swap="outerHTML"
+        hx-target="dialog[open] .modal-errors"
+        hx-swap="innerHTML"
         hx-confirm="Are you sure? This will also delete all tasks in this column."
       >
         <button type="submit" class="contrast danger">

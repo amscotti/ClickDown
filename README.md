@@ -11,6 +11,7 @@ It is **local-first**: a single Bun process provides the database (embedded SQLi
 ## ✨ Features
 
 **Tasks**
+
 - Title, description (with **Markdown** rendering + Write/Preview toggle), priority (low / medium / high / urgent), assignee, and due date
 - Inline editing of every field from a task detail modal
 - **Checklists**, **comments**, **labels**, and **file attachments** (stored under `data/uploads/`)
@@ -22,6 +23,7 @@ It is **local-first**: a single Bun process provides the database (embedded SQLi
 - Dashboard summary of assigned tasks with team/board context
 
 **Boards**
+
 - Boards created with a default Backlog → To Do → In Progress → Done flow
 - Customizable columns (add, edit, delete, reorder, color, **WIP limits**) — **admin/owner only**
 - Drag-and-drop tasks within a column, across columns; column reorder for admins
@@ -29,21 +31,24 @@ It is **local-first**: a single Bun process provides the database (embedded SQLi
 - **Keyboard shortcuts** (`/` focuses search, `n` adds a task, `Esc` closes modals)
 
 **Teams & collaboration**
+
 - Create teams, or join via a **tokenized invite link** (slug alone is not enough; owners/admins can regenerate the link)
 - Owner / admin / member roles, with a **member-management UI** to change roles and remove members
 - Isolated boards and tasks per team with membership-based access control
 - Board/column **structure** mutations require admin or owner; task work is open to all members
 
 **Real-time (WebSocket)**
+
 - **Live presence** — avatars appear/disappear as team members open or close the board; new viewers receive a roster of who's already there
 - **Live task updates** — create, edit, move, delete, and archive operations broadcast to all viewers instantly
 - **Refresh safety** — remote changes reload the board with your search/filters preserved, and are deferred (with a notice) while you have a dialog open so unsaved edits are never lost
 - Built on Bun's native `server.publish()` + HTMX WS Extension + Alpine.js; no external message broker required
 
 **Accounts & UX**
+
 - Registration / login / logout with bcrypt-hashed passwords (cost 12) and strength validation (8+ chars with upper, lower, digit, and special character)
 - Profile settings to update display name, email, and password (email or password change requires your current password; other sessions are revoked)
-- **API tokens** for AI agents — create/revoke personal tokens from the profile page (see MCP below)
+- **API tokens & OAuth 2.1** for AI agents — connect via OAuth (recommended, no static secrets) or optional personal tokens from the profile page (see MCP below)
 - Auto-generated initials avatars
 - Light / dark theme toggle (persisted to `localStorage`)
 - **Toast notifications** for all actions — visible even above open modals, and on network failures
@@ -51,31 +56,33 @@ It is **local-first**: a single Bun process provides the database (embedded SQLi
 - Structured logging via [pino](https://getpino.io/); health probes at `/health` and `/ready`
 
 **AI agent API (MCP)**
+
 - [Model Context Protocol](https://modelcontextprotocol.io) endpoint at `POST /api/mcp` (Streamable HTTP, JSON-RPC 2.0)
-- Personal bearer tokens (SHA-256 hashed at rest) created from the profile page, with a one-step `claude mcp add` command shown on creation
-- 16 tools covering teams, boards, tasks, checklists, comments, and search — mutations broadcast live to open boards
+- **OAuth 2.1** built in (RFC 9728 / RFC 8414 discovery, RFC 7591 dynamic client registration, PKCE `S256`, refresh token rotation, RFC 7009 revocation) — zero external IdP required
+- **Optional personal bearer tokens** (`cd_...`, SHA-256 hashed at rest) created from the profile page for scripts/headless clients
+- 17 tools covering teams, members, boards, tasks, checklists, comments, and search — mutations broadcast live to open boards (including the owner's tab)
 
 ## 🛠 Tech Stack
 
-| Layer | Technology |
-| --- | --- |
-| Runtime & server | [Bun](https://bun.sh) (`Bun.serve`) |
-| Database | SQLite via `bun:sqlite` |
-| Templating | [@kitajs/html](https://github.com/kitajs/html) (server-side JSX → HTML) |
-| Interactivity | [HTMX](https://htmx.org/) + [Alpine.js](https://alpinejs.dev/) |
-| Styling | [Pico CSS](https://picocss.com/) + a custom design system |
-| Auth | `bcrypt` password hashing, cookie sessions, SHA-256-hashed API tokens |
-| Agent API | [MCP](https://modelcontextprotocol.io) Streamable HTTP (JSON-RPC 2.0, no SDK dependency) |
-| IDs | `nanoid` |
-| Logging | [pino](https://getpino.io/) |
-| Lint / Format | [Biome](https://biomejs.dev/) |
-| Testing | `bun test` (unit + integration) + [Playwright](https://playwright.dev/) (E2E, Chromium + Firefox) |
+| Layer            | Technology                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------- |
+| Runtime & server | [Bun](https://bun.sh) (`Bun.serve`)                                                               |
+| Database         | SQLite via `bun:sqlite`                                                                           |
+| Templating       | [@kitajs/html](https://github.com/kitajs/html) (server-side JSX → HTML)                           |
+| Interactivity    | [HTMX](https://htmx.org/) + [Alpine.js](https://alpinejs.dev/)                                    |
+| Styling          | [Pico CSS](https://picocss.com/) + a custom design system                                         |
+| Auth             | `bcrypt` password hashing, cookie sessions, SHA-256-hashed API tokens                             |
+| Agent API        | [MCP](https://modelcontextprotocol.io) Streamable HTTP (JSON-RPC 2.0, no SDK dependency)          |
+| IDs              | `nanoid`                                                                                          |
+| Logging          | [pino](https://getpino.io/)                                                                       |
+| Lint / Format    | [Biome](https://biomejs.dev/)                                                                     |
+| Testing          | `bun test` (unit + integration) + [Playwright](https://playwright.dev/) (E2E, Chromium + Firefox) |
 
 ## 🚀 Getting Started
 
 ### Prerequisites
 
-[**Bun 1.4.4**](https://bun.sh) is the only requirement. Install or upgrade it if needed:
+[**Bun 1.4.5**](https://bun.sh) is the only requirement. Install or upgrade it if needed:
 
 ```bash
 curl -fsSL https://bun.sh/install | bash
@@ -115,9 +122,15 @@ Health checks: `GET /health` (liveness) and `GET /ready` (schema and writable lo
 
 All browser runtime assets are served locally from installed packages. Running ClickDown does not require CDN or cloud-service access.
 
-### Docker
+### Docker (Small Team on Internal Network)
 
-A production-ready `Dockerfile` is included:
+A production-ready `Dockerfile` and `docker-compose.yml` are included:
+
+```bash
+docker compose up -d --build
+```
+
+Or run the container directly:
 
 ```bash
 docker build -t clickdown .
@@ -125,6 +138,7 @@ docker run -p 3000:3000 -v clickdown-data:/app/data -e NODE_ENV=production click
 ```
 
 The container:
+
 - Applies pending migrations before accepting traffic, and ships a `HEALTHCHECK` on `/ready`
 - Installs **production dependencies only** in the runtime stage (no Playwright/TypeScript/Biome)
 - Runs as the non-root `bun` user with the base image pinned by digest
@@ -143,17 +157,18 @@ Optional smoke: `bun run smoke:docker` — builds the image, polls `/ready`, che
 
 ClickDown is configured through environment variables (Bun auto-loads `.env`):
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `PORT` | `3000` | Port the HTTP server listens on |
-| `DB_PATH` | `data/clickdown.db` | SQLite database file path |
-| `NODE_ENV` | — | Set to `production` for CSRF Origin requirements and quieter logs |
-| `APP_URL` | request origin | Browser-facing base URL used for invite links and Origin checks; set this behind a reverse proxy |
-| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` for rate-limit keys; enable only behind a controlled proxy |
-| `COOKIE_SECURE` | inferred from `APP_URL` | Force (`true`) or disable (`false`) the Secure cookie flag |
-| `E2E_TEST` | — | Test-only flag that disables rate limiting; set automatically by Playwright, never in production |
-| `UPLOAD_DIR` | `data/uploads` | Local directory for task attachments |
-| `LOG_LEVEL` | `debug` / `info` | Pino log level (`debug` in dev, `info` in production by default) |
+| Variable            | Default                 | Description                                                                                      |
+| ------------------- | ----------------------- | ------------------------------------------------------------------------------------------------ |
+| `PORT`              | `3000`                  | Port the HTTP server listens on                                                                  |
+| `DB_PATH`           | `data/clickdown.db`     | SQLite database file path                                                                        |
+| `NODE_ENV`          | —                       | Set to `production` for CSRF Origin requirements and quieter logs                                |
+| `APP_URL`           | request origin          | Browser-facing base URL used for invite links and Origin checks; set this behind a reverse proxy |
+| `TRUST_PROXY`       | `false`                 | Trust `X-Forwarded-For` for rate-limit keys; enable only behind a controlled proxy               |
+| `COOKIE_SECURE`     | inferred from `APP_URL` | Force (`true`) or disable (`false`) the Secure cookie flag                                       |
+| `E2E_TEST`          | —                       | Test-only flag that disables rate limiting; set automatically by Playwright, never in production |
+| `UPLOAD_DIR`        | `data/uploads`          | Local directory for task attachments                                                             |
+| `REGISTRATION_MODE` | `open`                  | Account signup policy: `open`, `invite_only` (first user can always register), or `closed`       |
+| `LOG_LEVEL`         | `debug` / `info`        | Pino log level (`debug` in dev, `info` in production by default)                                 |
 
 ## 🤖 MCP (AI agent) endpoint
 
@@ -161,9 +176,21 @@ ClickDown exposes a [Model Context Protocol](https://modelcontextprotocol.io) en
 
 **Endpoint:** `POST /api/mcp` (Streamable HTTP transport, JSON-RPC 2.0)
 
-### Setup
+### Setup — OAuth 2.1 (Recommended)
 
-1. Open **Profile → API Tokens (MCP)** and create a token. It is shown once — copy it.
+ClickDown includes a built-in OAuth 2.1 Authorization Server (PKCE `S256` + dynamic client registration + refresh token rotation). Just point your MCP client at the endpoint — no static token to copy:
+
+```bash
+claude mcp add --transport http clickdown http://localhost:3000/api/mcp
+```
+
+Run `/mcp` in Claude Code to open the browser consent screen and authorize access. You can revoke connected apps at any time under **Profile → AI Agents (MCP)**.
+
+### Setup — Personal API Token (Optional)
+
+For scripts, CI, or MCP clients that don't support OAuth:
+
+1. Open **Profile → AI Agents (MCP) → Personal API Tokens** and create a token. It is shown once — copy it.
 2. Register ClickDown with Claude Code (the profile page shows this command pre-filled with your token and URL):
 
    ```bash
@@ -187,20 +214,20 @@ For config-file based clients (Cursor, etc.):
 }
 ```
 
-Tokens act **as your user** (full team access) and can be revoked at any time from the profile page. Only the SHA-256 hash is stored; session cookies are not accepted on the endpoint.
+Both OAuth connections and personal tokens act **as your user** (full team access) and can be revoked at any time from the profile page. Session cookies are not accepted on `/api/mcp`.
 
 ### Available tools
 
-| Tool | Purpose |
-| --- | --- |
-| `list_teams` / `list_boards` / `get_board` | Navigate teams → boards → columns |
-| `list_tasks` | Tasks on a board (filter by column, assignee, archived) |
-| `get_task` | Full detail: description, checklist, comments, labels, attachments |
-| `create_task` / `update_task` / `move_task` / `archive_task` / `delete_task` | Task lifecycle |
-| `add_comment` | Leave progress notes on a task |
-| `add_checklist_item` / `toggle_checklist_item` / `delete_checklist_item` | Checklist management |
-| `search_tasks` | Text search across all accessible boards |
-| `get_my_tasks` | Everything assigned to the token's user |
+| Tool                                                                         | Purpose                                                            |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `list_teams` / `list_team_members` / `list_boards` / `get_board`             | Navigate teams → members → boards → columns                        |
+| `list_tasks`                                                                 | Tasks on a board (filter by column, assignee, archived)            |
+| `get_task`                                                                   | Full detail: description, checklist, comments, labels, attachments |
+| `create_task` / `update_task` / `move_task` / `archive_task` / `delete_task` | Task lifecycle                                                     |
+| `add_comment`                                                                | Leave progress notes on a task                                     |
+| `add_checklist_item` / `toggle_checklist_item` / `delete_checklist_item`     | Checklist management                                               |
+| `search_tasks`                                                               | Text search across all accessible boards                           |
+| `get_my_tasks`                                                               | Everything assigned to the token's user                            |
 
 All mutations broadcast over the existing WebSocket layer, so open boards update live when an agent makes a change. A typical agent flow: `list_teams` → `list_boards` → `list_tasks` → `get_task` → `move_task` + `add_comment`.
 
@@ -224,7 +251,7 @@ migrations/               # SQL migrations (001–018, checksummed + auto-applie
 scripts/                  # migrate.ts, e2e-reset.ts
 tests/                    # unit, integration, e2e
 .github/workflows/        # CI: static gates, E2E, Docker smoke
-mise.toml                 # Bun 1.4.4 toolchain pin
+mise.toml                 # Bun 1.4.5 toolchain pin
 data/                     # SQLite DB + uploads (gitignored)
 ```
 
@@ -241,19 +268,20 @@ data/                     # SQLite DB + uploads (gitignored)
 - **Rate limits** — in-memory, scoped per endpoint and per user for auth, join, profile, token creation, markdown preview, uploads (10 MB per file), and task/board/team mutations
 - **Attachments** — served only to team members, forced `Content-Disposition: attachment`
 
-## 💾 SQLite backups
+## 💾 Backups & Password Reset
 
-The database is a single file (default `data/clickdown.db`, plus `-wal`/`-shm` in WAL mode).
+Use the built-in WAL-safe backup script (runs SQLite `VACUUM INTO` and copies `data/uploads/`):
 
 ```bash
-# Safe online backup while the app is running (SQLite CLI)
-sqlite3 data/clickdown.db ".backup 'data/clickdown-backup.db'"
-
-# Or stop the app and copy the files
-cp data/clickdown.db data/clickdown.db-wal data/clickdown.db-shm /path/to/backup/
+bun run db:backup              # writes to ./backups/clickdown-<timestamp>/
+bun run db:backup /mnt/backups # custom destination
 ```
 
-Also back up `data/uploads/` if you use attachments. Prefer volume snapshots when running under Docker.
+Reset a locked-out teammate's password (also revokes their active sessions and OAuth connections):
+
+```bash
+bun run password:reset alice@example.com 'NewStrongPass1!'
+```
 
 ## 🧪 Testing
 
@@ -281,22 +309,24 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the full gate set on push/PR: s
 
 ## 📋 Available Commands
 
-| Command | Description |
-| --- | --- |
-| `bun run dev` | Start with hot reload |
-| `bun run start` | Start server (applies migrations first) |
-| `bun run build` | Bundle entry to `dist/` (Bun target) |
-| `bun run db:migrate` | Run database migrations |
-| `bun run test` | Unit + integration tests |
-| `bun run test:coverage` | Tests with coverage report |
-| `bun run test:e2e` | Playwright E2E |
-| `bun run test:e2e:smoke` | Fast E2E subset |
-| `bun run lint` / `lint:fix` | Biome |
-| `bun run typecheck` | `tsc --noEmit` |
-| `bun run xss:scan` | JSX escaping audit |
-| `bun run ci` | typecheck + XSS scan + lint + unit/integration |
-| `bun run ci:full` | `ci` + full E2E |
-| `bun run smoke:docker` | Build image, poll `/ready`, check `/health` |
+| Command                     | Description                                     |
+| --------------------------- | ----------------------------------------------- |
+| `bun run dev`               | Start with hot reload                           |
+| `bun run start`             | Start server (applies migrations first)         |
+| `bun run build`             | Bundle entry to `dist/` (Bun target)            |
+| `bun run db:migrate`        | Run database migrations                         |
+| `bun run db:backup`         | WAL-safe online backup of SQLite + uploads      |
+| `bun run password:reset`    | Reset a user password and revoke sessions/OAuth |
+| `bun run test`              | Unit + integration tests                        |
+| `bun run test:coverage`     | Tests with coverage report                      |
+| `bun run test:e2e`          | Playwright E2E                                  |
+| `bun run test:e2e:smoke`    | Fast E2E subset                                 |
+| `bun run lint` / `lint:fix` | Biome                                           |
+| `bun run typecheck`         | `tsc --noEmit`                                  |
+| `bun run xss:scan`          | JSX escaping audit                              |
+| `bun run ci`                | typecheck + XSS scan + lint + unit/integration  |
+| `bun run ci:full`           | `ci` + full E2E                                 |
+| `bun run smoke:docker`      | Build image, poll `/ready`, check `/health`     |
 
 ## 📄 License
 
