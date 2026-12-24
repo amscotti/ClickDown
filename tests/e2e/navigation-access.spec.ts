@@ -13,10 +13,12 @@ test.describe('ClickDown E2E Navigation & Access Control', () => {
 
     for (const route of protectedRoutes) {
       test(`unauthenticated visit to ${route} redirects to /login`, async ({ page }) => {
+        const expected =
+          route === '/dashboard' ? '/login' : `/login?redirect=${encodeURIComponent(route)}`;
         const response = await page.goto(route);
-        // Server returns a 302; Playwright follows to /login
+        // Server returns a 302; Playwright follows to /login (preserving return path except /dashboard)
         expect(response?.url()).toContain('/login');
-        await expect(page).toHaveURL('/login');
+        await expect(page).toHaveURL(expected);
       });
     }
 
